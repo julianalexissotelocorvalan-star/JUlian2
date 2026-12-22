@@ -1,0 +1,30 @@
+{
+  "name": "cunadas-chic-fardos",
+  "version": "2.0.0",
+  "description": "Cuñadas Chic - Sistema Integral de Gestión de Fardos de Ropa Usada & Vintage con login multiusuario y registro de actividad, listo para Vercel y Neon",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "dev": "node --watch server.js"
+  },
+  "dependencies": {
+    "pg": "^8.13.0"
+  },
+  "keywords": [
+    "cunadas-chic",
+    "fardos",
+    "ropa-usada",
+    "vintage",
+    "boutique",
+    "pos",
+    "neon",
+    "vercel",
+    "postgresql",
+    "sqlite"
+  ],
+  "author": "Cuñadas Chic",
+  "license": "MIT",
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}
