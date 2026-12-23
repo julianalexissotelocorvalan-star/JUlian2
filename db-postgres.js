@@ -40,13 +40,50 @@ pool.on('error', (err) => {
   console.error('Error imprevisto en el cliente PostgreSQL de Neon:', err);
 });
 
-// Inicializar tablas en Neon si no existen y bootstrap opcional de admin
+// Inicializar tablas en Neon si no existen, migrar columnas nuevas y bootstrap opcional de admin
 async function initDatabase() {
   console.log('🌸 Conectando a la base de datos Neon (PostgreSQL)...');
   const client = await pool.connect();
   try {
     const schemaSql = fs.readFileSync(SCHEMA_POSTGRES_PATH, 'utf-8');
     await client.query(schemaSql);
+
+    // Migraciones idempotentes para tablas creadas con versiones anteriores
+    const migrations = [
+      `ALTER TABLE customers ADD COLUMN IF NOT EXISTS tiktok VARCHAR(120) DEFAULT ''`,
+      `ALTER TABLE customers ADD COLUMN IF NOT EXISTS shipping_method VARCHAR(60) DEFAULT ''`,
+      `ALTER TABLE customers ADD COLUMN IF NOT EXISTS updated_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE customers ADD COLUMN IF NOT EXISTS updated_by_name VARCHAR(120)`,
+      `ALTER TABLE customers ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS item_code VARCHAR(60)`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS workflow_status VARCHAR(30) DEFAULT 'reservada'`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS created_by_name VARCHAR(120)`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS paid_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS paid_by_name VARCHAR(120)`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS paid_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS shipped_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS shipped_by_name VARCHAR(120)`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS shipped_at TIMESTAMP WITH TIME ZONE`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_by_name VARCHAR(120)`,
+      `ALTER TABLE sales ADD COLUMN IF NOT EXISTS cancelled_at TIMESTAMP WITH TIME ZONE`
+    ];
+    for (const sql of migrations) {
+      await client.query(sql);
+    }
+
+    // Backfill seguro de workflow_status para ventas previas sin ese campo
+    await client.query(`
+      UPDATE sales
+      SET workflow_status = CASE
+        WHEN payment_status = 'baja' THEN 'baja'
+        WHEN payment_status = 'pagado' AND (delivery_status ILIKE '%enviad%' OR delivery_status ILIKE '%entregad%') THEN 'entregada'
+        WHEN payment_status = 'pagado' THEN 'para_despachar'
+        ELSE 'reservada'
+      END
+      WHERE workflow_status IS NULL OR workflow_status = ''
+    `);
 
     // Bootstrap opcional de usuaria administradora por variables de entorno
     const countRes = await client.query('SELECT COUNT(*)::int AS count FROM users');
@@ -74,28 +111,41 @@ async function initDatabase() {
 }
 
 // ------------------------------------------------------------------------------
-// MÉTRICAS FINANCIERAS (DASHBOARD)
+// MÉTRICAS FINANCIERAS (DASHBOARD / CONTROL)
 // ------------------------------------------------------------------------------
 async function getDashboardMetrics() {
   const client = await pool.connect();
   try {
-    // 1. Resumen de ventas
+    // 1. Resumen de ventas (excluyendo bajas)
     const salesRes = await client.query(`
       SELECT 
-        COUNT(*)::int as total_sales_count,
-        COALESCE(SUM(total_amount), 0)::float as total_revenue,
-        COALESCE(SUM(amount_paid), 0)::float as total_collected,
-        COALESCE(SUM(CASE WHEN payment_status = 'pendiente' OR payment_status = 'seña_anticipo' THEN (total_amount - amount_paid) ELSE 0 END), 0)::float as pending_receivables
+        COUNT(*) FILTER (WHERE COALESCE(workflow_status, 'reservada') <> 'baja')::int as total_sales_count,
+        COUNT(*) FILTER (WHERE COALESCE(workflow_status, 'reservada') = 'reservada')::int as reserved_sales_count,
+        COUNT(*) FILTER (WHERE workflow_status = 'para_despachar')::int as to_ship_sales_count,
+        COUNT(*) FILTER (WHERE workflow_status = 'entregada')::int as delivered_sales_count,
+        COUNT(*) FILTER (WHERE workflow_status = 'baja')::int as cancelled_sales_count,
+        COALESCE(SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN total_amount ELSE 0 END), 0)::float as total_revenue,
+        COALESCE(SUM(CASE
+          WHEN workflow_status IN ('para_despachar', 'entregada') THEN total_amount
+          WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN amount_paid
+          ELSE 0
+        END), 0)::float as total_collected,
+        COALESCE(SUM(CASE
+          WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN GREATEST(0, total_amount - amount_paid)
+          ELSE 0
+        END), 0)::float as pending_receivables
       FROM sales
     `);
     const salesSummary = salesRes.rows[0];
 
-    // 2. Costo de mercancía vendida
+    // 2. Costo de mercancía vendida (excluyendo bajas)
     const cogsRes = await client.query(`
       SELECT 
-        COALESCE(SUM(unit_cost), 0)::float as cost_of_goods_sold,
-        COALESCE(SUM(profit), 0)::float as gross_profit
-      FROM sale_items
+        COALESCE(SUM(si.unit_cost), 0)::float as cost_of_goods_sold,
+        COALESCE(SUM(si.profit), 0)::float as gross_profit
+      FROM sale_items si
+      JOIN sales s ON si.sale_id = s.id
+      WHERE COALESCE(s.workflow_status, 'reservada') <> 'baja'
     `);
     const cogsSummary = cogsRes.rows[0];
 
@@ -155,7 +205,7 @@ async function getDashboardMetrics() {
       LIMIT 15
     `);
 
-    // 7. Retorno de fardos (ROI)
+    // 7. Retorno de fardos (ROI sobre ventas cobradas, excluyendo bajas)
     const balesPerfRes = await client.query(`
       SELECT 
         b.id,
@@ -164,19 +214,23 @@ async function getDashboardMetrics() {
         b.category,
         ROUND((b.purchase_cost + b.shipping_cost + b.customs_cost + b.other_expenses)::numeric, 2)::float as invested_cost,
         b.actual_pieces as total_pieces,
-        COUNT(g.id)::int as registered_pieces,
-        COALESCE(SUM(CASE WHEN g.status = 'vendido' THEN 1 ELSE 0 END), 0)::int as sold_pieces,
-        COALESCE(SUM(CASE WHEN g.status = 'disponible' THEN 1 ELSE 0 END), 0)::int as available_pieces,
-        COALESCE(ROUND(SUM(CASE WHEN g.status = 'vendido' THEN si.unit_price ELSE 0 END)::numeric, 2), 0)::float as recovered_revenue
+        COUNT(DISTINCT g.id)::int as registered_pieces,
+        COUNT(DISTINCT CASE WHEN s.workflow_status IN ('para_despachar', 'entregada') THEN g.id END)::int as sold_pieces,
+        COUNT(DISTINCT CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN g.id END)::int as reserved_pieces,
+        COUNT(DISTINCT CASE WHEN g.status = 'disponible' THEN g.id END)::int as available_pieces,
+        COALESCE(ROUND(SUM(CASE WHEN s.workflow_status IN ('para_despachar', 'entregada') THEN si.unit_price ELSE 0 END)::numeric, 2), 0)::float as recovered_revenue,
+        COALESCE(ROUND(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN si.unit_price ELSE 0 END)::numeric, 2), 0)::float as reserved_revenue
       FROM bales b
       LEFT JOIN garments g ON b.id = g.bale_id
       LEFT JOIN sale_items si ON g.id = si.garment_id
+      LEFT JOIN sales s ON si.sale_id = s.id
       GROUP BY b.id
       ORDER BY b.id DESC
     `);
 
     const balePerformance = balesPerfRes.rows.map(b => {
       const recovered = Number(b.recovered_revenue || 0);
+      const reserved = Number(b.reserved_revenue || 0);
       const invested = Number(b.invested_cost || 0);
       const balance = Number((recovered - invested).toFixed(2));
       const roiPercentage = invested > 0 ? ((recovered - invested) / invested) * 100 : 0;
@@ -187,6 +241,7 @@ async function getDashboardMetrics() {
         ...b,
         invested_cost: invested,
         recovered_revenue: recovered,
+        reserved_revenue: reserved,
         balance,
         roiPercentage: Number(roiPercentage.toFixed(1)),
         rawProgress,
@@ -242,7 +297,11 @@ async function getDashboardMetrics() {
         pendingReceivables: Number((salesSummary.pending_receivables || 0).toFixed(2)),
         costOfSold: Number(costOfSold.toFixed(2)),
         totalBalesInvested: Number((balesCostSummary.total_bales_invested || 0).toFixed(2)),
-        realNetProfit: Number((totalRevenue - (balesCostSummary.total_bales_invested || 0)).toFixed(2)),
+        realNetProfit: Number(((salesSummary.total_collected || 0) - (balesCostSummary.total_bales_invested || 0)).toFixed(2)),
+        reservedSalesCount: salesSummary.reserved_sales_count || 0,
+        toShipSalesCount: salesSummary.to_ship_sales_count || 0,
+        deliveredSalesCount: salesSummary.delivered_sales_count || 0,
+        cancelledSalesCount: salesSummary.cancelled_sales_count || 0,
         operatingExpenses: Number(operatingExpenses.toFixed(2)),
         netProfitOnSold: Number(netProfitOnSold.toFixed(2)),
         grossProfitMargin: Number(grossProfitMargin.toFixed(1)),
@@ -533,9 +592,13 @@ async function getAllCustomers() {
   const query = `
     SELECT 
       c.*,
-      COUNT(s.id)::int as sales_count,
-      COALESCE(SUM(s.total_amount), 0)::float as total_spent,
-      COALESCE(SUM(CASE WHEN s.payment_status = 'pendiente' OR s.payment_status = 'seña_anticipo' THEN (s.total_amount - s.amount_paid) ELSE 0 END), 0)::float as debt_amount
+      COUNT(s.id) FILTER (WHERE COALESCE(s.workflow_status, 'reservada') <> 'baja')::int as sales_count,
+      COUNT(s.id) FILTER (WHERE COALESCE(s.workflow_status, 'reservada') = 'reservada')::int as pending_count,
+      COUNT(s.id) FILTER (WHERE s.workflow_status = 'para_despachar')::int as to_ship_count,
+      COUNT(s.id) FILTER (WHERE s.workflow_status = 'entregada')::int as delivered_count,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') <> 'baja' THEN s.total_amount ELSE 0 END), 0)::float as total_spent,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' THEN GREATEST(0, s.total_amount - s.amount_paid) ELSE 0 END), 0)::float as pending_amount,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' THEN GREATEST(0, s.total_amount - s.amount_paid) ELSE 0 END), 0)::float as debt_amount
     FROM customers c
     LEFT JOIN sales s ON c.id = s.customer_id
     GROUP BY c.id
@@ -545,40 +608,52 @@ async function getAllCustomers() {
   return res.rows;
 }
 
-async function createCustomer(data) {
+async function createCustomer(data, actor = null) {
   const query = `
-    INSERT INTO customers (name, phone, email, instagram, city, address, notes)
-    VALUES ($1, $2, $3, $4, $5, $6, $7)
+    INSERT INTO customers (name, tiktok, phone, email, instagram, city, address, shipping_method, notes, updated_by_id, updated_by_name, updated_at)
+    VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, CURRENT_TIMESTAMP)
     RETURNING *
   `;
   const values = [
-    data.name,
-    data.phone || '',
-    data.email || '',
-    data.instagram || '',
-    data.city || '',
-    data.address || '',
-    data.notes || ''
+    String(data.name || '').trim(),
+    String(data.tiktok || '').trim(),
+    String(data.phone || '').trim(),
+    String(data.email || '').trim(),
+    String(data.instagram || '').trim(),
+    String(data.city || '').trim(),
+    String(data.address || '').trim(),
+    String(data.shipping_method || '').trim(),
+    String(data.notes || '').trim(),
+    actor ? actor.id : null,
+    actor ? actor.display_name : null
   ];
   const res = await pool.query(query, values);
   return res.rows[0];
 }
 
-async function updateCustomer(id, data) {
+async function updateCustomer(id, data = {}, actor = null) {
+  const existing = await getCustomerById(id);
+  if (!existing) return null;
+
   const query = `
     UPDATE customers
-    SET name = $1, phone = $2, email = $3, instagram = $4, city = $5, address = $6, notes = $7
-    WHERE id = $8
+    SET name = $1, tiktok = $2, phone = $3, email = $4, instagram = $5, city = $6, address = $7, shipping_method = $8, notes = $9,
+        updated_by_id = $10, updated_by_name = $11, updated_at = CURRENT_TIMESTAMP
+    WHERE id = $12
     RETURNING *
   `;
   const values = [
-    data.name,
-    data.phone,
-    data.email,
-    data.instagram,
-    data.city,
-    data.address,
-    data.notes,
+    data.name !== undefined ? String(data.name || '').trim() : existing.name,
+    data.tiktok !== undefined ? String(data.tiktok || '').trim() : (existing.tiktok || ''),
+    data.phone !== undefined ? String(data.phone || '').trim() : (existing.phone || ''),
+    data.email !== undefined ? String(data.email || '').trim() : (existing.email || ''),
+    data.instagram !== undefined ? String(data.instagram || '').trim() : (existing.instagram || ''),
+    data.city !== undefined ? String(data.city || '').trim() : (existing.city || ''),
+    data.address !== undefined ? String(data.address || '').trim() : (existing.address || ''),
+    data.shipping_method !== undefined ? String(data.shipping_method || '').trim() : (existing.shipping_method || ''),
+    data.notes !== undefined ? String(data.notes || '').trim() : (existing.notes || ''),
+    actor ? actor.id : existing.updated_by_id,
+    actor ? actor.display_name : existing.updated_by_name,
     id
   ];
   const res = await pool.query(query, values);
@@ -595,19 +670,60 @@ async function deleteCustomer(id) {
 }
 
 // ------------------------------------------------------------------------------
-// VENTAS - POSTGRESQL
+// VENTAS (TIKTOK LIVE) - POSTGRESQL
 // ------------------------------------------------------------------------------
+async function resolveOrCreateCustomerPg(client, buyerName, actor = null) {
+  const cleanBuyer = String(buyerName || '').trim();
+  if (!cleanBuyer) return null;
+
+  const bare = cleanBuyer.replace(/^@+/, '').toLowerCase();
+  const withAt = `@${bare}`;
+
+  const existingRes = await client.query(
+    `SELECT id FROM customers
+     WHERE LOWER(name) = LOWER($1)
+        OR (tiktok IS NOT NULL AND tiktok <> '' AND (LOWER(tiktok) = LOWER($1) OR LOWER(tiktok) = $2 OR LOWER(tiktok) = $3))
+        OR (instagram IS NOT NULL AND instagram <> '' AND (LOWER(instagram) = LOWER($1) OR LOWER(instagram) = $2 OR LOWER(instagram) = $3))
+     LIMIT 1`,
+    [cleanBuyer, bare, withAt]
+  );
+  if (existingRes.rows.length > 0) {
+    return existingRes.rows[0].id;
+  }
+
+  const isHandle = cleanBuyer.startsWith('@');
+  const newRes = await client.query(
+    `INSERT INTO customers (name, tiktok, phone, email, instagram, city, address, shipping_method, notes, updated_by_id, updated_by_name, updated_at)
+     VALUES ($1, $2, '', '', $3, '', '', '', '', $4, $5, CURRENT_TIMESTAMP)
+     RETURNING id`,
+    [
+      cleanBuyer,
+      isHandle ? cleanBuyer : '',
+      '',
+      actor ? actor.id : null,
+      actor ? actor.display_name : null
+    ]
+  );
+  return newRes.rows[0].id;
+}
+
 async function getAllSales() {
   const query = `
     SELECT 
       s.*,
       TO_CHAR(s.sale_date, 'YYYY-MM-DD HH24:MI') as sale_date,
       c.name as customer_name,
+      c.tiktok as customer_tiktok,
       c.phone as customer_phone,
       c.instagram as customer_instagram,
+      c.city as customer_city,
+      c.address as customer_address,
+      c.shipping_method as customer_shipping_method,
       (SELECT COUNT(*)::int FROM sale_items si WHERE si.sale_id = s.id) as items_count,
       (SELECT COALESCE(SUM(si.profit), 0)::float FROM sale_items si WHERE si.sale_id = s.id) as total_profit,
-      (SELECT STRING_AGG(g.name, ', ' ORDER BY si.id) FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id) as items_summary
+      (SELECT STRING_AGG(g.name, ', ' ORDER BY si.id) FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id) as items_summary,
+      (SELECT g.bale_id FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_id,
+      (SELECT b.name FROM sale_items si JOIN garments g ON si.garment_id = g.id LEFT JOIN bales b ON g.bale_id = b.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_name
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     ORDER BY s.id DESC
@@ -622,11 +738,15 @@ async function getSaleById(id) {
       s.*,
       TO_CHAR(s.sale_date, 'YYYY-MM-DD HH24:MI') as sale_date,
       c.name as customer_name,
+      c.tiktok as customer_tiktok,
       c.phone as customer_phone,
       c.email as customer_email,
       c.instagram as customer_instagram,
       c.address as customer_address,
-      c.city as customer_city
+      c.city as customer_city,
+      c.shipping_method as customer_shipping_method,
+      (SELECT g.bale_id FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_id,
+      (SELECT b.name FROM sale_items si JOIN garments g ON si.garment_id = g.id LEFT JOIN bales b ON g.bale_id = b.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_name
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     WHERE s.id = $1
@@ -643,16 +763,121 @@ async function getSaleById(id) {
       g.category as garment_category,
       g.brand,
       g.size,
-      g.color
+      g.color,
+      g.bale_id,
+      g.barcode
     FROM sale_items si
     JOIN garments g ON si.garment_id = g.id
     WHERE si.sale_id = $1
+    ORDER BY si.id ASC
   `, [id]);
 
   return { ...sale, items: itemsRes.rows };
 }
 
-async function createSale(data) {
+async function createSale(data, actor = null) {
+  const isLiveSale = data.item_code !== undefined && (!Array.isArray(data.items) || data.items.length === 0);
+
+  if (isLiveSale) {
+    const cleanCode = String(data.item_code || '').trim().toUpperCase();
+    const price = Number(data.price);
+    const cleanBuyer = String(data.buyer_name || '').trim();
+    const cleanDesc = String(data.description || '').trim();
+    const baleId = data.bale_id ? parseInt(data.bale_id, 10) : null;
+    const paidNow = Boolean(data.paid_now || data.payment_status === 'pagado' || data.workflow_status === 'para_despachar');
+
+    if (!cleanCode) {
+      const err = new Error('Ingresá el código que dijiste en el vivo.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (Number.isNaN(price) || price < 0) {
+      const err = new Error('Ingresá un precio válido.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!cleanBuyer && !data.customer_id) {
+      const err = new Error('Escribí el usuario o nombre de la clienta.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const safeCode = cleanCode.replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || 'LIVE';
+    const shortTs = String(Date.now()).slice(-6);
+    const rand = Math.floor(Math.random() * 900 + 100);
+    const internalSku = `${safeCode}-${shortTs}-${rand}`;
+    const invoiceCode = data.invoice_code || `LV-${new Date().getFullYear()}-${shortTs}-${rand}`;
+    const garmentName = cleanDesc || `Prenda ${cleanCode}`;
+    const workflowStatus = paidNow ? 'para_despachar' : 'reservada';
+    const paymentStatus = paidNow ? 'pagado' : 'pendiente';
+    const garmentStatus = paidNow ? 'vendido' : 'reservado';
+
+    const client = await pool.connect();
+    try {
+      await client.query('BEGIN');
+
+      let resolvedCustomerId = data.customer_id ? parseInt(data.customer_id, 10) : null;
+      if (!resolvedCustomerId) {
+        resolvedCustomerId = await resolveOrCreateCustomerPg(client, cleanBuyer, actor);
+      }
+
+      const garmentRes = await client.query(`
+        INSERT INTO garments (bale_id, sku, name, category, brand, size, color, condition, cost_price, sale_price, status, barcode, notes)
+        VALUES ($1, $2, $3, 'TikTok Live', 'Live', 'Único', '', 'Excelente', 0, $4, $5, $6, $7)
+        RETURNING id
+      `, [
+        Number.isInteger(baleId) && baleId > 0 ? baleId : null,
+        internalSku,
+        garmentName,
+        price,
+        garmentStatus,
+        cleanCode,
+        cleanDesc
+      ]);
+
+      const garmentId = garmentRes.rows[0].id;
+      const saleRes = await client.query(`
+        INSERT INTO sales (
+          invoice_code, item_code, customer_id, subtotal, discount, total_amount,
+          workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
+          created_by_id, created_by_name,
+          paid_by_id, paid_by_name, paid_at
+        )
+        VALUES ($1, $2, $3, $4, 0, $4, $5, $6, $7, $8, 'Pendiente', $9, $10, $11, $12, $13, $14)
+        RETURNING id
+      `, [
+        invoiceCode,
+        cleanCode,
+        resolvedCustomerId,
+        price,
+        workflowStatus,
+        paymentStatus,
+        paidNow ? price : 0,
+        paidNow ? (data.payment_method || 'Transferencia') : 'Pendiente',
+        cleanDesc,
+        actor ? actor.id : null,
+        actor ? actor.display_name : null,
+        paidNow && actor ? actor.id : null,
+        paidNow && actor ? actor.display_name : null,
+        paidNow ? new Date().toISOString() : null
+      ]);
+
+      const saleId = saleRes.rows[0].id;
+      await client.query(`
+        INSERT INTO sale_items (sale_id, garment_id, unit_price, unit_cost)
+        VALUES ($1, $2, $3, 0)
+      `, [saleId, garmentId, price]);
+
+      await client.query('COMMIT');
+      return getSaleById(saleId);
+    } catch (err) {
+      await client.query('ROLLBACK');
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
   if (!Array.isArray(data.items) || data.items.length === 0) {
     const err = new Error('La venta debe incluir al menos una prenda o ítem rápido');
     err.statusCode = 400;
@@ -701,7 +926,9 @@ async function createSale(data) {
     throw err;
   }
 
-  const invoiceCode = data.invoice_code || `TICKET-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
+  const shortTs = String(Date.now()).slice(-6);
+  const rand = Math.floor(Math.random() * 900 + 100);
+  const invoiceCode = data.invoice_code || `TICKET-${new Date().getFullYear()}-${shortTs}-${rand}`;
 
   const client = await pool.connect();
   try {
@@ -737,10 +964,9 @@ async function createSale(data) {
       soldItems.push({ id: g.id, sale_price: salePrice, cost_price: costPrice, isQuick: false, updatePrice: hasFinalPrice });
     }
 
-    const tsSuffix = String(Date.now()).slice(-6);
     for (let idx = 0; idx < quickItems.length; idx++) {
       const q = quickItems[idx];
-      const sku = `RAP-${tsSuffix}-${idx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
+      const sku = `RAP-${shortTs}-${idx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
       const itemName = q.quantity > 1 ? `${q.name} (x${q.quantity})` : q.name;
       const itemSalePrice = Number((q.price * q.quantity).toFixed(2));
       const itemCostPrice = Number((q.cost_price * q.quantity).toFixed(2));
@@ -775,46 +1001,45 @@ async function createSale(data) {
     }
 
     let resolvedCustomerId = data.customer_id ? parseInt(data.customer_id, 10) : null;
-    const cleanBuyerName = String(data.buyer_name || '').trim();
-    if (!resolvedCustomerId && cleanBuyerName) {
-      const existingCustRes = await client.query(
-        `SELECT id FROM customers WHERE LOWER(name) = LOWER($1) OR (instagram IS NOT NULL AND instagram <> '' AND LOWER(instagram) = LOWER($1)) LIMIT 1`,
-        [cleanBuyerName]
-      );
-      if (existingCustRes.rows.length > 0) {
-        resolvedCustomerId = existingCustRes.rows[0].id;
-      } else {
-        const igHandle = cleanBuyerName.startsWith('@') ? cleanBuyerName : '';
-        const newCustRes = await client.query(
-          `INSERT INTO customers (name, phone, email, instagram, city, address, notes)
-           VALUES ($1, '', '', $2, '', '', '')
-           RETURNING id`,
-          [cleanBuyerName, igHandle]
-        );
-        resolvedCustomerId = newCustRes.rows[0].id;
-      }
+    if (!resolvedCustomerId && data.buyer_name) {
+      resolvedCustomerId = await resolveOrCreateCustomerPg(client, data.buyer_name, actor);
     }
 
     const discount = Number(data.discount || 0);
     const totalAmount = Math.max(0, subtotal - discount);
     const paymentStatus = data.payment_status || 'pagado';
-    const amountPaid = paymentStatus === 'pagado' ? totalAmount : Number(data.amount_paid || 0);
+    const isPaid = paymentStatus === 'pagado';
+    const amountPaid = isPaid ? totalAmount : Number(data.amount_paid || 0);
+    const workflowStatus = data.workflow_status || (isPaid ? 'para_despachar' : 'reservada');
+    const itemCode = garments[0] ? (garments[0].barcode || garments[0].sku) : null;
 
     const insertSaleRes = await client.query(`
-      INSERT INTO sales (invoice_code, customer_id, subtotal, discount, total_amount, payment_status, amount_paid, payment_method, delivery_status, notes)
-      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+      INSERT INTO sales (
+        invoice_code, item_code, customer_id, subtotal, discount, total_amount,
+        workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
+        created_by_id, created_by_name,
+        paid_by_id, paid_by_name, paid_at
+      )
+      VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)
       RETURNING id
     `, [
       invoiceCode,
+      itemCode,
       resolvedCustomerId,
       subtotal,
       discount,
       totalAmount,
+      workflowStatus,
       paymentStatus,
       amountPaid,
       data.payment_method || 'Efectivo',
-      data.delivery_status || 'Entregado en Mano',
-      data.notes || ''
+      data.delivery_status || 'Pendiente',
+      data.notes || '',
+      actor ? actor.id : null,
+      actor ? actor.display_name : null,
+      isPaid && actor ? actor.id : null,
+      isPaid && actor ? actor.display_name : null,
+      isPaid ? new Date().toISOString() : null
     ]);
 
     const saleId = insertSaleRes.rows[0].id;
@@ -844,12 +1069,226 @@ async function createSale(data) {
   }
 }
 
-async function updateSalePayment(saleId, paymentStatus, amountPaid) {
+async function updateSaleDetails(saleId, data = {}, actor = null) {
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const saleRes = await client.query('SELECT * FROM sales WHERE id = $1', [saleId]);
+    if (saleRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const existing = saleRes.rows[0];
+
+    const nextCode = data.item_code !== undefined && String(data.item_code).trim() !== ''
+      ? String(data.item_code).trim().toUpperCase()
+      : existing.item_code;
+
+    const nextPrice = data.price !== undefined && data.price !== ''
+      ? Number(data.price)
+      : Number(existing.total_amount);
+
+    if (Number.isNaN(nextPrice) || nextPrice < 0) {
+      const err = new Error('Ingresá un precio válido.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const nextDesc = data.description !== undefined
+      ? String(data.description || '').trim()
+      : (existing.notes || '');
+
+    let nextCustomerId = existing.customer_id;
+    if (data.buyer_name !== undefined && String(data.buyer_name || '').trim() !== '') {
+      nextCustomerId = await resolveOrCreateCustomerPg(client, data.buyer_name, actor);
+    }
+
+    const isPaid = existing.workflow_status === 'para_despachar' || existing.workflow_status === 'entregada';
+    const nextAmountPaid = isPaid ? nextPrice : Number(existing.amount_paid || 0);
+
+    await client.query(`
+      UPDATE sales
+      SET item_code = $1, customer_id = $2, subtotal = $3, total_amount = $3, amount_paid = $4, notes = $5
+      WHERE id = $6
+    `, [nextCode, nextCustomerId, nextPrice, nextAmountPaid, nextDesc, saleId]);
+
+    const itemRes = await client.query('SELECT * FROM sale_items WHERE sale_id = $1 ORDER BY id ASC LIMIT 1', [saleId]);
+    if (itemRes.rows.length > 0) {
+      const firstItem = itemRes.rows[0];
+      await client.query('UPDATE sale_items SET unit_price = $1 WHERE id = $2', [nextPrice, firstItem.id]);
+
+      const nextName = nextDesc || `Prenda ${nextCode || ''}`.trim();
+      if (data.bale_id !== undefined) {
+        const baleVal = data.bale_id ? parseInt(data.bale_id, 10) : null;
+        await client.query(
+          `UPDATE garments SET name = $1, barcode = $2, sale_price = $3, bale_id = $4 WHERE id = $5`,
+          [nextName, nextCode || '', nextPrice, Number.isInteger(baleVal) && baleVal > 0 ? baleVal : null, firstItem.garment_id]
+        );
+      } else {
+        await client.query(
+          `UPDATE garments SET name = $1, barcode = $2, sale_price = $3 WHERE id = $4`,
+          [nextName, nextCode || '', nextPrice, firstItem.garment_id]
+        );
+      }
+    }
+
+    await client.query('COMMIT');
+    return getSaleById(saleId);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
+  const allowed = ['reservada', 'para_despachar', 'entregada', 'baja'];
+  if (!allowed.includes(nextStatus)) {
+    const err = new Error('Estado inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const saleRes = await client.query('SELECT * FROM sales WHERE id = $1', [saleId]);
+    if (saleRes.rows.length === 0) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const existing = saleRes.rows[0];
+    const nowIso = new Date().toISOString();
+
+    if (nextStatus === 'para_despachar') {
+      await client.query(`
+        UPDATE sales
+        SET workflow_status = 'para_despachar',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            paid_by_id = COALESCE($1, paid_by_id),
+            paid_by_name = COALESCE($2, paid_by_name),
+            paid_at = COALESCE(paid_at, $3)
+        WHERE id = $4
+      `, [actor ? actor.id : null, actor ? actor.display_name : null, nowIso, saleId]);
+      await client.query(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = $1)
+      `, [saleId]);
+    } else if (nextStatus === 'entregada') {
+      await client.query(`
+        UPDATE sales
+        SET workflow_status = 'entregada',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            delivery_status = 'Enviado',
+            paid_by_id = COALESCE(paid_by_id, $1),
+            paid_by_name = COALESCE(paid_by_name, $2),
+            paid_at = COALESCE(paid_at, $3),
+            shipped_by_id = $1,
+            shipped_by_name = $2,
+            shipped_at = $3
+        WHERE id = $4
+      `, [actor ? actor.id : null, actor ? actor.display_name : null, nowIso, saleId]);
+      await client.query(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = $1)
+      `, [saleId]);
+    } else if (nextStatus === 'baja') {
+      await client.query(`
+        UPDATE sales
+        SET workflow_status = 'baja',
+            payment_status = 'baja',
+            amount_paid = 0,
+            cancelled_by_id = $1,
+            cancelled_by_name = $2,
+            cancelled_at = $3
+        WHERE id = $4
+      `, [actor ? actor.id : null, actor ? actor.display_name : null, nowIso, saleId]);
+      await client.query(`
+        UPDATE garments SET status = 'descarte_merma'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = $1)
+      `, [saleId]);
+    } else if (nextStatus === 'reservada') {
+      await client.query(`
+        UPDATE sales
+        SET workflow_status = 'reservada',
+            payment_status = 'pendiente',
+            amount_paid = 0,
+            delivery_status = 'Pendiente'
+        WHERE id = $1
+      `, [saleId]);
+      await client.query(`
+        UPDATE garments SET status = 'reservado'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = $1)
+      `, [saleId]);
+    }
+
+    await client.query('COMMIT');
+    return getSaleById(saleId);
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function shipSalesBatch(saleIds, actor = null) {
+  const cleanIds = Array.isArray(saleIds)
+    ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
+    : [];
+  if (cleanIds.length === 0) {
+    const err = new Error('No se indicaron prendas para despachar.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updatedRes = await client.query(`
+      UPDATE sales
+      SET workflow_status = 'entregada',
+          payment_status = 'pagado',
+          amount_paid = total_amount,
+          delivery_status = 'Enviado',
+          shipped_by_id = $1,
+          shipped_by_name = $2,
+          shipped_at = $3
+      WHERE id = ANY($4::int[]) AND workflow_status = 'para_despachar'
+      RETURNING id, item_code, customer_id, total_amount
+    `, [actor ? actor.id : null, actor ? actor.display_name : null, nowIso, cleanIds]);
+
+    await client.query(`
+      UPDATE garments SET status = 'vendido'
+      WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ANY($1::int[]))
+    `, [cleanIds]);
+
+    await client.query('COMMIT');
+    return updatedRes.rows;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+async function updateSalePayment(saleId, paymentStatus, amountPaid, actor = null) {
+  if (paymentStatus === 'pagado') {
+    return updateSaleWorkflowStatus(saleId, 'para_despachar', actor);
+  }
+  if (paymentStatus === 'baja') {
+    return updateSaleWorkflowStatus(saleId, 'baja', actor);
+  }
   await pool.query(`
     UPDATE sales 
-    SET payment_status = $1, amount_paid = $2 
+    SET payment_status = $1, amount_paid = $2, workflow_status = 'reservada'
     WHERE id = $3
-  `, [paymentStatus, Number(amountPaid), saleId]);
+  `, [paymentStatus, Number(amountPaid || 0), saleId]);
   return getSaleById(saleId);
 }
 
@@ -1164,6 +1603,9 @@ module.exports = {
   getAllSales,
   getSaleById,
   createSale,
+  updateSaleDetails,
+  updateSaleWorkflowStatus,
+  shipSalesBatch,
   updateSalePayment,
   getAllExpenses,
   getExpenseById,

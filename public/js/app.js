@@ -1,29 +1,26 @@
 // ==============================================================================
-// CUÑADAS CHIC - INTERFAZ SIMPLE Y REACTIVA (3 PESTAÑAS, MOBILE-FIRST)
-// Inicio · Mi Ropa · Ventas (+ Equipo/Actividad oculto para administradoras)
+// CUÑADAS CHIC - FLUJO TIKTOK LIVE (4 PESTAÑAS, MOBILE-FIRST)
+// Anotar (Vivo) · Cobros y Envíos · Clientas · Control (Yanet / Equipo)
 // ==============================================================================
 
 const App = {
-  currentTab: 'inicio',
+  currentTab: 'anotar',
   currentUser: null,
-  activitySubtab: 'logs',
 
-  // Estado reactivo del negocio
+  // Estado reactivo
   metricsData: null,
   bales: [],
-  garments: [],
   sales: [],
   customers: [],
   allUsersCache: [],
 
-  // Filtros
-  selectedBaleFilter: 'all', // 'all' | 'none' | number
-  selectedStatusFilter: 'disponible', // 'disponible' | 'vendido'
-  ropaSearch: '',
-  salesFilter: 'all', // 'all' | 'pending' | 'paid'
-  sellPaidState: true,
+  // Filtros de vistas
+  opsTab: 'reservada', // 'reservada' | 'para_despachar' | 'entregada'
+  opsSearch: '',
+  clientasSearch: '',
+  controlTab: 'actividad', // 'actividad' | 'fardos' | 'equipo'
+  activityUserFilter: '',
 
-  // Iniciar la aplicación verificando primero la sesión
   async init() {
     this.bindEvents();
     await this.checkSession();
@@ -50,12 +47,29 @@ const App = {
     });
   },
 
+  getArgentinaDateKey(value = new Date()) {
+    if (!value) return '';
+    let input = value;
+    if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(value) && !value.includes('Z')) {
+      input = value.replace(' ', 'T') + 'Z';
+    }
+    const date = input instanceof Date ? input : new Date(input);
+    if (Number.isNaN(date.getTime())) return String(value).slice(0, 10);
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    }).format(date);
+  },
+
   formatDateTime(iso) {
     if (!iso) return '-';
-    const normalized = typeof iso === 'string' && iso.length === 16 && !iso.includes('T')
-      ? iso.replace(' ', 'T')
-      : iso;
-    const date = new Date(normalized);
+    let input = iso;
+    if (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(iso) && !iso.includes('Z')) {
+      input = iso.replace(' ', 'T') + 'Z';
+    }
+    const date = new Date(input);
     if (Number.isNaN(date.getTime())) return String(iso);
     return date.toLocaleString('es-AR', {
       timeZone: 'America/Argentina/Buenos_Aires',
@@ -67,15 +81,48 @@ const App = {
     });
   },
 
-  formatShortDate(iso) {
+  formatTimeOnly(iso) {
     if (!iso) return '';
-    const date = new Date(iso);
-    if (Number.isNaN(date.getTime())) return String(iso).slice(0, 10);
-    return date.toLocaleDateString('es-AR', {
-      day: '2-digit',
-      month: '2-digit',
-      year: 'numeric'
+    let input = iso;
+    if (typeof iso === 'string' && /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(iso) && !iso.includes('Z')) {
+      input = iso.replace(' ', 'T') + 'Z';
+    }
+    const date = new Date(input);
+    if (Number.isNaN(date.getTime())) return '';
+    return date.toLocaleTimeString('es-AR', {
+      timeZone: 'America/Argentina/Buenos_Aires',
+      hour: '2-digit',
+      minute: '2-digit'
     });
+  },
+
+  getSaleWorkflowStatus(sale) {
+    if (sale.workflow_status) return sale.workflow_status;
+    if (sale.payment_status === 'baja') return 'baja';
+    if (sale.payment_status === 'pagado') return 'para_despachar';
+    return 'reservada';
+  },
+
+  getSaleCode(sale) {
+    return sale.item_code || sale.invoice_code || `#${sale.id}`;
+  },
+
+  getBuyerDisplay(sale) {
+    const name = (sale.customer_name || '').trim();
+    const tiktok = (sale.customer_tiktok || '').trim();
+    if (name && tiktok && name.toLowerCase() !== tiktok.toLowerCase()) {
+      return `${name} (${tiktok})`;
+    }
+    return name || tiktok || 'Sin nombre';
+  },
+
+  buildAuditLine(sale, includeShipped = false) {
+    const parts = [];
+    if (sale.created_by_name) parts.push(`Anotó: ${sale.created_by_name}`);
+    if (sale.paid_by_name) parts.push(`Cobró: ${sale.paid_by_name}`);
+    if (includeShipped && sale.shipped_by_name) parts.push(`Despachó: ${sale.shipped_by_name}`);
+    if (sale.workflow_status === 'baja' && sale.cancelled_by_name) parts.push(`Dio de baja: ${sale.cancelled_by_name}`);
+    return parts.join(' • ');
   },
 
   toast(message, type = 'success') {
@@ -125,7 +172,7 @@ const App = {
   },
 
   // ----------------------------------------------------------------------------
-  // AUTENTICACIÓN Y SESIÓN
+  // AUTENTICACIÓN
   // ----------------------------------------------------------------------------
   async checkSession() {
     try {
@@ -159,7 +206,7 @@ const App = {
     if (loginErr) { loginErr.style.display = 'none'; loginErr.textContent = ''; }
 
     if (needsSetup) {
-      if (subtitle) subtitle.textContent = 'Creá tu usuario para empezar';
+      if (subtitle) subtitle.textContent = 'Creá la cuenta administradora para empezar';
       if (setupForm) setupForm.style.display = 'flex';
       if (loginForm) loginForm.style.display = 'none';
     } else {
@@ -175,7 +222,8 @@ const App = {
 
   async unlockApp(user) {
     this.currentUser = user;
-    this.activitySubtab = 'logs';
+    this.controlTab = 'actividad';
+    this.activityUserFilter = '';
 
     const screen = document.getElementById('auth-screen');
     if (screen) screen.style.display = 'none';
@@ -197,11 +245,15 @@ const App = {
     });
 
     const firstName = (user.display_name || user.username || '').trim().split(/\s+/)[0];
-    const greeting = document.getElementById('inicio-greeting');
-    if (greeting) greeting.textContent = firstName ? `¡Hola, ${firstName}! 👋` : '¡Hola! 👋';
+    const sub = document.getElementById('anotar-subtitle');
+    if (sub && firstName) {
+      sub.textContent = `¡Hola ${firstName}! Anotá cada prenda en segundos mientras hacés el vivo.`;
+    }
 
     const hash = (window.location.hash || '').toLowerCase();
-    const initialTab = isAdmin && (hash === '#actividad' || hash === '#equipo') ? 'activity' : 'inicio';
+    const initialTab = isAdmin && (hash === '#control' || hash === '#actividad' || hash === '#equipo')
+      ? 'control'
+      : 'anotar';
 
     this.switchTab(initialTab);
     await this.refreshBusinessData();
@@ -260,9 +312,7 @@ const App = {
   },
 
   async logout() {
-    try {
-      await API.logout();
-    } catch (_) {}
+    try { await API.logout(); } catch (_) {}
     this.handleUnauthorized(false);
     this.toast('Sesión cerrada');
   },
@@ -271,7 +321,6 @@ const App = {
     this.currentUser = null;
     this.metricsData = null;
     this.bales = [];
-    this.garments = [];
     this.sales = [];
     this.customers = [];
     this.allUsersCache = [];
@@ -295,7 +344,7 @@ const App = {
   },
 
   // ----------------------------------------------------------------------------
-  // NAVEGACIÓN (3 PESTAÑAS + RUTA OCULTA ADMIN)
+  // NAVEGACIÓN (4 PESTAÑAS)
   // ----------------------------------------------------------------------------
   bindEvents() {
     document.querySelectorAll('.nav-tab-btn, .mobile-nav-btn').forEach(btn => {
@@ -316,19 +365,11 @@ const App = {
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') this.closeAllModals();
     });
-
-    window.addEventListener('hashchange', () => {
-      if (!this.currentUser || this.currentUser.role !== 'admin') return;
-      const hash = (window.location.hash || '').toLowerCase();
-      if (hash === '#actividad' || hash === '#equipo') {
-        this.switchTab('activity');
-      }
-    });
   },
 
   async switchTab(tabName) {
-    if (tabName === 'activity' && (!this.currentUser || this.currentUser.role !== 'admin')) {
-      tabName = 'inicio';
+    if (tabName === 'control' && (!this.currentUser || this.currentUser.role !== 'admin')) {
+      tabName = 'anotar';
     }
     this.currentTab = tabName;
 
@@ -347,59 +388,64 @@ const App = {
       window.scrollTo({ top: 0, behavior: 'smooth' });
     }
 
-    if (tabName === 'activity') {
-      await this.loadActivitySection();
-    } else if (this.currentUser) {
-      if (tabName === 'inicio') this.renderInicio();
-      if (tabName === 'ropa') this.renderRopa();
-      if (tabName === 'ventas') this.renderVentas();
+    if (tabName === 'anotar') {
+      this.renderAnotar();
+    } else if (tabName === 'operaciones') {
+      this.renderOperaciones();
+    } else if (tabName === 'clientas') {
+      this.renderClientas();
+    } else if (tabName === 'control') {
+      await this.renderControl();
     }
   },
 
   // ----------------------------------------------------------------------------
-  // SINCRONIZACIÓN REACTIVA AUTOMÁTICA
+  // SINCRONIZACIÓN REACTIVA
   // ----------------------------------------------------------------------------
   async refreshBusinessData() {
     if (!this.currentUser) return;
     try {
-      const [metricsRes, balesRes, garmentsRes, salesRes, customersRes] = await Promise.all([
+      const [metricsRes, balesRes, salesRes, customersRes] = await Promise.all([
         API.getMetrics(),
         API.getBales(),
-        API.getGarments(),
         API.getSales(),
         API.getCustomers()
       ]);
 
       this.metricsData = metricsRes.data;
       this.bales = balesRes.data || [];
-      this.garments = garmentsRes.data || [];
       this.sales = salesRes.data || [];
       this.customers = customersRes.data || [];
 
-      if (typeof this.selectedBaleFilter === 'number' && !this.bales.some(b => b.id === this.selectedBaleFilter)) {
-        this.selectedBaleFilter = 'all';
-      }
-
       this.updatePendingBadges();
       this.populateBuyersDatalist();
-      this.renderInicio();
-      this.renderRopa();
-      this.renderVentas();
+      this.populateBaleSelects();
+      this.renderAnotar();
+      this.renderOperaciones();
+      this.renderClientas();
+      if (this.currentUser.role === 'admin' && this.currentTab === 'control') {
+        await this.renderControl();
+      } else if (this.currentUser.role === 'admin') {
+        this.renderControlSummaryAndBales();
+      }
     } catch (err) {
       this.toast('No pudimos actualizar los datos: ' + err.message, 'error');
     }
   },
 
   updatePendingBadges() {
-    const pendingCount = this.sales.filter(s => s.payment_status !== 'pagado').length;
-    const deskBadge = document.getElementById('desktop-badge-pending-count');
-    const mobBadge = document.getElementById('mobile-badge-pending-count');
+    const activeOpsCount = this.sales.filter(s => {
+      const st = this.getSaleWorkflowStatus(s);
+      return st === 'reservada' || st === 'para_despachar';
+    }).length;
 
+    const deskBadge = document.getElementById('desktop-badge-ops-count');
+    const mobBadge = document.getElementById('mobile-badge-ops-count');
     [deskBadge, mobBadge].forEach(badge => {
       if (!badge) return;
-      if (pendingCount > 0) {
+      if (activeOpsCount > 0) {
         badge.style.display = 'inline-flex';
-        badge.textContent = String(pendingCount);
+        badge.textContent = String(activeOpsCount);
       } else {
         badge.style.display = 'none';
       }
@@ -410,308 +456,696 @@ const App = {
     const list = document.getElementById('buyers-datalist');
     if (!list) return;
     const seen = new Set();
-    const options = [];
+    const opts = [];
     for (const c of this.customers) {
-      const label = (c.name || c.instagram || '').trim();
-      if (!label) continue;
-      const key = label.toLowerCase();
-      if (seen.has(key)) continue;
-      seen.add(key);
-      options.push(`<option value="${this.escapeHtml(label)}">`);
+      const val = (c.tiktok || c.name || '').trim();
+      if (!val) continue;
+      const key = val.toLowerCase();
+      if (!seen.has(key)) {
+        seen.add(key);
+        const label = c.tiktok && c.name && c.tiktok.toLowerCase() !== c.name.toLowerCase()
+          ? `${c.tiktok} — ${c.name}`
+          : val;
+        opts.push(`<option value="${this.escapeHtml(val)}">${this.escapeHtml(label)}</option>`);
+      }
     }
-    list.innerHTML = options.join('');
+    list.innerHTML = opts.join('');
+  },
+
+  populateBaleSelects() {
+    const ids = ['live-bale', 'edit-sale-bale'];
+    ids.forEach(id => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const prev = el.value;
+      el.innerHTML = `<option value="">Sin fardo</option>` + this.bales.map(b =>
+        `<option value="${b.id}">${this.escapeHtml(b.name)}</option>`
+      ).join('');
+      if (prev && this.bales.some(b => String(b.id) === prev)) {
+        el.value = prev;
+      }
+    });
   },
 
   // ----------------------------------------------------------------------------
-  // 1. VISTA: INICIO
+  // 1. ANOTAR (VIVO)
   // ----------------------------------------------------------------------------
-  renderInicio() {
+  async submitLiveSale(e) {
+    e.preventDefault();
+    const codeEl = document.getElementById('live-code');
+    const priceEl = document.getElementById('live-price');
+    const buyerEl = document.getElementById('live-buyer');
+    const descEl = document.getElementById('live-desc');
+    const baleEl = document.getElementById('live-bale');
+    const paidEl = document.getElementById('live-paid-now');
+    const btn = document.getElementById('btn-live-submit');
+
+    const itemCode = codeEl.value.trim().toUpperCase();
+    const price = parseFloat(priceEl.value);
+    const buyerName = buyerEl.value.trim();
+    const description = descEl.value.trim();
+    const baleId = baleEl.value ? parseInt(baleEl.value, 10) : null;
+    const paidNow = paidEl.checked;
+
+    if (!itemCode || Number.isNaN(price) || price < 0 || !buyerName) {
+      this.toast('Completá código, precio y clienta', 'error');
+      return;
+    }
+
+    btn.disabled = true;
+    try {
+      await API.createSale({
+        item_code: itemCode,
+        price,
+        buyer_name: buyerName,
+        description,
+        bale_id: baleId,
+        paid_now: paidNow
+      });
+
+      document.getElementById('form-live-sale').reset();
+      this.toast(paidNow ? `✅ ${itemCode} anotada y cobrada` : `✨ ${itemCode} anotada en Falta Pagar`);
+      await this.refreshBusinessData();
+      setTimeout(() => codeEl.focus(), 60);
+    } catch (err) {
+      this.toast(err.message, 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  },
+
+  renderAnotar() {
+    const listEl = document.getElementById('live-today-list');
+    const countEl = document.getElementById('live-today-count');
+    if (!listEl) return;
+
+    const todayKey = this.getArgentinaDateKey(new Date());
+    const todaySales = this.sales.filter(s => {
+      if (this.getSaleWorkflowStatus(s) === 'baja') return false;
+      return this.getArgentinaDateKey(s.created_at || s.sale_date) === todayKey;
+    });
+
+    if (countEl) countEl.textContent = `${todaySales.length} hoy`;
+
+    if (todaySales.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state-card" style="padding:1.6rem 1rem;">
+          <p style="margin:0;">Todavía no anotaste ventas hoy. ¡La primera aparece acá al instante!</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = todaySales.slice(0, 15).map(s => {
+      const st = this.getSaleWorkflowStatus(s);
+      const statusBadge = st === 'entregada'
+        ? `<span class="badge badge-green">Enviada</span>`
+        : (st === 'para_despachar'
+            ? `<span class="badge badge-purple">Para despachar</span>`
+            : `<span class="badge badge-amber">Falta pagar</span>`);
+      const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+      const timeText = this.formatTimeOnly(s.created_at || s.sale_date);
+
+      return `
+        <div class="live-today-item">
+          <div class="live-today-main">
+            <div class="live-today-top">
+              <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+              <strong>${this.escapeHtml(this.getBuyerDisplay(s))}</strong>
+              ${statusBadge}
+            </div>
+            ${desc ? `<div style="font-size:0.84rem; color:var(--text-secondary); margin-top:0.2rem; font-weight:600;">${this.escapeHtml(desc)}</div>` : ''}
+            <div class="audit-meta-line">${this.escapeHtml(timeText ? `${timeText} hs` : '')}${s.created_by_name ? `${timeText ? ' • ' : ''}Anotó: ${this.escapeHtml(s.created_by_name)}` : ''}</div>
+          </div>
+          <div class="live-today-right">
+            <strong style="font-size:1.15rem; color:var(--primary-pink);">${this.formatMoney(s.total_amount)}</strong>
+            <button type="button" class="btn-garment-icon" title="Corregir venta" onclick="App.openEditSaleModal(${s.id})">✏️</button>
+          </div>
+        </div>
+      `;
+    }).join('');
+  },
+
+  openEditSaleModal(saleId) {
+    const sale = this.sales.find(s => s.id === saleId);
+    if (!sale) return;
+
+    this.populateBaleSelects();
+    document.getElementById('edit-sale-id').value = sale.id;
+    document.getElementById('edit-sale-code').value = this.getSaleCode(sale);
+    document.getElementById('edit-sale-price').value = Number(sale.total_amount || 0);
+    document.getElementById('edit-sale-buyer').value = sale.customer_tiktok || sale.customer_name || '';
+    const descVal = sale.notes || (sale.items_summary && sale.items_summary !== `Prenda ${this.getSaleCode(sale)}` ? sale.items_summary : '');
+    document.getElementById('edit-sale-desc').value = descVal;
+    document.getElementById('edit-sale-bale').value = sale.bale_id ? String(sale.bale_id) : '';
+    this.openModal('modal-edit-sale');
+  },
+
+  async saveSaleEdit(e) {
+    e.preventDefault();
+    const saleId = document.getElementById('edit-sale-id').value;
+    const payload = {
+      item_code: document.getElementById('edit-sale-code').value.trim().toUpperCase(),
+      price: parseFloat(document.getElementById('edit-sale-price').value) || 0,
+      buyer_name: document.getElementById('edit-sale-buyer').value.trim(),
+      description: document.getElementById('edit-sale-desc').value.trim(),
+      bale_id: document.getElementById('edit-sale-bale').value ? parseInt(document.getElementById('edit-sale-bale').value, 10) : null
+    };
+
+    try {
+      await API.updateSale(saleId, payload);
+      this.closeAllModals();
+      this.toast('Venta corregida');
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
+  },
+
+  // ----------------------------------------------------------------------------
+  // 2. COBROS Y ENVÍOS
+  // ----------------------------------------------------------------------------
+  selectOpsTab(tab) {
+    this.opsTab = ['para_despachar', 'entregada'].includes(tab) ? tab : 'reservada';
+    this.renderOperaciones();
+  },
+
+  onOpsSearch(val) {
+    this.opsSearch = String(val || '').trim().toLowerCase();
+    this.renderOperaciones();
+  },
+
+  matchesOpsSearch(sale) {
+    if (!this.opsSearch) return true;
+    const hay = `${this.getSaleCode(sale)} ${sale.notes || ''} ${sale.items_summary || ''} ${sale.customer_name || ''} ${sale.customer_tiktok || ''} ${sale.customer_phone || ''}`.toLowerCase();
+    return hay.includes(this.opsSearch);
+  },
+
+  renderOperaciones() {
+    const listEl = document.getElementById('ops-list');
+    const guideEl = document.getElementById('ops-guide-text');
+    if (!listEl) return;
+
+    const reservadas = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'reservada');
+    const paraDespachar = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'para_despachar');
+    const entregadas = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'entregada');
+
+    document.getElementById('ops-count-reservada').textContent = String(reservadas.length);
+    document.getElementById('ops-count-despachar').textContent = String(paraDespachar.length);
+    document.getElementById('ops-count-entregada').textContent = String(entregadas.length);
+
+    document.querySelectorAll('.ops-filter-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.opsTab === this.opsTab);
+    });
+
+    const guides = {
+      reservada: 'Clientas que reservaron y todavía no transfirieron. Cuando paguen, tocá "Ya pagó".',
+      para_despachar: 'Ya pagaron, falta armar y enviar el paquete. Agrupamos varias prendas de la misma clienta.',
+      entregada: 'Paquetes ya despachados o entregados, con quién hizo cada paso.'
+    };
+    if (guideEl) guideEl.textContent = guides[this.opsTab];
+
+    if (this.opsTab === 'reservada') {
+      const items = reservadas.filter(s => this.matchesOpsSearch(s));
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">🎉</div><h4>¡No hay pagos pendientes!</h4><p>Todas las reservas están al día.</p></div>`;
+        return;
+      }
+
+      listEl.innerHTML = items.map(s => {
+        const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+        const audit = this.buildAuditLine(s, false);
+        return `
+          <div class="sale-card is-pending">
+            <div class="sale-card-top">
+              <div style="min-width:0;">
+                <div class="live-today-top">
+                  <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                  <span class="sale-card-buyer">${this.escapeHtml(this.getBuyerDisplay(s))}</span>
+                </div>
+                ${desc ? `<div class="sale-card-items">👗 ${this.escapeHtml(desc)}</div>` : ''}
+                ${audit ? `<div class="audit-meta-line">${this.escapeHtml(audit)} • ${this.escapeHtml(this.formatDateTime(s.created_at || s.sale_date))}</div>` : `<div class="audit-meta-line">${this.escapeHtml(this.formatDateTime(s.created_at || s.sale_date))}</div>`}
+              </div>
+              <div class="sale-card-amount">${this.formatMoney(s.total_amount)}</div>
+            </div>
+
+            <div class="ops-actions-row">
+              <button type="button" class="btn-mark-paid" onclick="App.changeSaleStatus(${s.id}, 'para_despachar')">✅ Ya pagó</button>
+              <button type="button" class="btn-garment-icon" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
+              <button type="button" class="btn-cancel-sale" onclick="App.cancelSale(${s.id}, '${this.escapeHtml(this.getSaleCode(s))}')">✕ Dar de baja</button>
+            </div>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    if (this.opsTab === 'para_despachar') {
+      const items = paraDespachar.filter(s => this.matchesOpsSearch(s));
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">📦</div><h4>No hay paquetes pendientes</h4><p>Cuando marques una venta como "Ya pagó", aparece acá para armar el envío.</p></div>`;
+        return;
+      }
+
+      // Agrupar automáticamente por clienta
+      const groupsMap = new Map();
+      for (const s of items) {
+        const key = s.customer_id ? `cust-${s.customer_id}` : `solo-${s.id}`;
+        if (!groupsMap.has(key)) {
+          groupsMap.set(key, {
+            key,
+            customerId: s.customer_id || null,
+            buyerDisplay: this.getBuyerDisplay(s),
+            phone: s.customer_phone || '',
+            address: s.customer_address || '',
+            city: s.customer_city || '',
+            shippingMethod: s.customer_shipping_method || '',
+            sales: []
+          });
+        }
+        groupsMap.get(key).sales.push(s);
+      }
+
+      const groups = Array.from(groupsMap.values());
+      listEl.innerHTML = groups.map(grp => {
+        const totalPack = grp.sales.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+        const idsJson = JSON.stringify(grp.sales.map(s => s.id));
+        const missingData = !grp.shippingMethod || (!grp.address && grp.shippingMethod !== 'Retira') || !grp.phone;
+        const shippingPill = grp.shippingMethod
+          ? `<span class="ship-method-pill">🚚 ${this.escapeHtml(grp.shippingMethod)}</span>`
+          : `<span class="ship-method-pill is-missing">⚠️ Falta método de envío</span>`;
+        const safeBuyerLabel = this.escapeHtml(grp.buyerDisplay).replace(/'/g, '&#39;');
+
+        return `
+          <div class="pack-card">
+            <div class="pack-header">
+              <div>
+                <div class="pack-buyer">${this.escapeHtml(grp.buyerDisplay)}</div>
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-top:0.3rem; align-items:center;">
+                  <span class="badge badge-pink">${grp.sales.length} prenda${grp.sales.length === 1 ? '' : 's'}</span>
+                  ${shippingPill}
+                </div>
+              </div>
+              <div class="pack-total">${this.formatMoney(totalPack)}</div>
+            </div>
+
+            <div class="pack-shipping-box">
+              <div class="pack-shipping-lines">
+                <div>📞 ${grp.phone ? this.escapeHtml(grp.phone) : '<span style="color:#b45309;">Falta WhatsApp</span>'}</div>
+                <div>📍 ${grp.address || grp.city ? this.escapeHtml([grp.address, grp.city].filter(Boolean).join(' — ')) : (grp.shippingMethod === 'Retira' ? 'Retira personalmente' : '<span style="color:#b45309;">Falta dirección / localidad</span>')}</div>
+              </div>
+              ${grp.customerId
+                ? `<button type="button" class="btn btn-sm btn-outline-pink" onclick="App.openEditCustomerModal(${grp.customerId})">${missingData ? '📝 Completar datos' : '✏️ Ver datos'}</button>`
+                : ''}
+            </div>
+
+            <div class="pack-items-list">
+              ${grp.sales.map(s => {
+                const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+                const audit = this.buildAuditLine(s, false);
+                return `
+                  <div class="pack-item-row">
+                    <div style="min-width:0;">
+                      <div class="live-today-top">
+                        <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                        <span style="font-weight:700; font-size:0.9rem;">${this.escapeHtml(desc || 'Prenda del vivo')}</span>
+                      </div>
+                      ${audit ? `<div class="audit-meta-line">${this.escapeHtml(audit)}</div>` : ''}
+                    </div>
+                    <div style="display:flex; align-items:center; gap:0.4rem;">
+                      <strong style="color:var(--primary-pink);">${this.formatMoney(s.total_amount)}</strong>
+                      <button type="button" class="btn-garment-icon" style="width:34px; height:34px; font-size:0.85rem;" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
+            </div>
+
+            <button type="button" class="btn-ship-cta" onclick='App.shipPackage(${idsJson}, "${safeBuyerLabel}")'>
+              🚚 Marcar como enviado${grp.sales.length > 1 ? ` (${grp.sales.length} prendas)` : ''}
+            </button>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    // Entregados
+    const items = entregadas.filter(s => this.matchesOpsSearch(s));
+    if (items.length === 0) {
+      listEl.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">✅</div><h4>Todavía no hay paquetes enviados</h4><p>Acá queda el historial de todo lo que ya salió.</p></div>`;
+      return;
+    }
+
+    listEl.innerHTML = items.map(s => {
+      const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+      const audit = this.buildAuditLine(s, true);
+      return `
+        <div class="sale-card">
+          <div class="sale-card-top">
+            <div style="min-width:0;">
+              <div class="live-today-top">
+                <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                <span class="sale-card-buyer">${this.escapeHtml(this.getBuyerDisplay(s))}</span>
+                <span class="badge badge-green">Enviado</span>
+              </div>
+              ${desc ? `<div class="sale-card-items">👗 ${this.escapeHtml(desc)}</div>` : ''}
+              <div class="audit-meta-line">${this.escapeHtml(audit || 'Sin responsables registrados')}</div>
+            </div>
+            <div class="sale-card-amount">${this.formatMoney(s.total_amount)}</div>
+          </div>
+          <div class="sale-card-bottom">
+            <span class="sale-card-date">📅 ${this.escapeHtml(this.formatDateTime(s.shipped_at || s.sale_date))}</span>
+          </div>
+        </div>
+      `;
+    }).join('');
+  },
+
+  async changeSaleStatus(saleId, nextStatus) {
+    try {
+      await API.updateSaleStatus(saleId, nextStatus);
+      this.toast(nextStatus === 'para_despachar' ? '✅ ¡Pago registrado! Pasó a Para Despachar' : 'Estado actualizado');
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
+  },
+
+  async cancelSale(saleId, code) {
+    if (!confirm(`¿Dar de baja la venta ${code}? No se va a sumar en la plata ni en los fardos.`)) return;
+    try {
+      await API.updateSaleStatus(saleId, 'baja');
+      this.toast(`Venta ${code} dada de baja`);
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
+  },
+
+  async shipPackage(saleIds, buyerLabel) {
+    try {
+      await API.shipSalesBatch(saleIds, buyerLabel);
+      this.toast(`🚚 ¡Paquete de ${buyerLabel} marcado como enviado!`);
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
+  },
+
+  // ----------------------------------------------------------------------------
+  // 3. CLIENTAS
+  // ----------------------------------------------------------------------------
+  onClientasSearch(val) {
+    this.clientasSearch = String(val || '').trim().toLowerCase();
+    this.renderClientas();
+  },
+
+  renderClientas() {
+    const listEl = document.getElementById('clientas-list');
+    if (!listEl) return;
+
+    const filtered = this.customers.filter(c => {
+      if (!this.clientasSearch) return true;
+      const hay = `${c.name || ''} ${c.tiktok || ''} ${c.phone || ''} ${c.city || ''} ${c.address || ''} ${c.shipping_method || ''}`.toLowerCase();
+      return hay.includes(this.clientasSearch);
+    });
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `
+        <div class="empty-state-card">
+          <div class="empty-state-icon">👥</div>
+          <h4>${this.clientasSearch ? 'No encontramos esa clienta' : 'Todavía no hay clientas'}</h4>
+          <p>${this.clientasSearch ? 'Probá con otro nombre o @usuario.' : 'Se crean solas cuando anotás una venta en el vivo, o podés cargar una ahora.'}</p>
+        </div>
+      `;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(c => {
+      const cleanPhone = String(c.phone || '').replace(/[^0-9]/g, '');
+      const shipPill = c.shipping_method
+        ? `<span class="ship-method-pill">${this.escapeHtml(c.shipping_method)}</span>`
+        : `<span class="ship-method-pill is-missing">Envío a definir</span>`;
+      const pendingCount = Number(c.pending_count || 0);
+      const toShipCount = Number(c.to_ship_count || 0);
+      const deliveredCount = Number(c.delivered_count || 0);
+
+      return `
+        <div class="clienta-card">
+          <div class="clienta-card-top">
+            <div>
+              <div class="clienta-name">${this.escapeHtml(c.name)}</div>
+              ${c.tiktok ? `<div class="clienta-handle">🎵 ${this.escapeHtml(c.tiktok)}</div>` : ''}
+            </div>
+            ${shipPill}
+          </div>
+
+          <div class="clienta-details">
+            <div>${cleanPhone ? `<a href="https://wa.me/${cleanPhone}" target="_blank" rel="noopener">💬 ${this.escapeHtml(c.phone)}</a>` : '📞 Sin WhatsApp cargado'}</div>
+            <div>📍 ${c.address || c.city ? this.escapeHtml([c.address, c.city].filter(Boolean).join(' — ')) : 'Sin dirección cargada'}</div>
+            ${c.notes ? `<div style="color:var(--text-muted);">📝 ${this.escapeHtml(c.notes)}</div>` : ''}
+          </div>
+
+          <div class="clienta-chips">
+            ${pendingCount > 0 ? `<span class="badge badge-amber">${pendingCount} por pagar</span>` : ''}
+            ${toShipCount > 0 ? `<span class="badge badge-purple">${toShipCount} para despachar</span>` : ''}
+            ${deliveredCount > 0 ? `<span class="badge badge-green">${deliveredCount} entregada${deliveredCount === 1 ? '' : 's'}</span>` : ''}
+            ${pendingCount === 0 && toShipCount === 0 && deliveredCount === 0 ? `<span class="badge badge-gray">Sin compras activas</span>` : ''}
+          </div>
+
+          ${c.updated_by_name ? `<div class="audit-meta-line">Actualizó: ${this.escapeHtml(c.updated_by_name)}</div>` : ''}
+
+          <button type="button" class="btn btn-sm btn-outline-pink" style="width:100%; justify-content:center; margin-top:auto;" onclick="App.openEditCustomerModal(${c.id})">
+            ✏️ Completar / Editar datos
+          </button>
+        </div>
+      `;
+    }).join('');
+  },
+
+  openNewCustomerModal() {
+    document.getElementById('customer-modal-title').textContent = '✨ Nueva Clienta';
+    document.getElementById('form-customer').reset();
+    document.getElementById('customer-id').value = '';
+    this.openModal('modal-customer');
+  },
+
+  openEditCustomerModal(id) {
+    const c = this.customers.find(x => x.id === id);
+    if (!c) return;
+    document.getElementById('customer-modal-title').textContent = '✏️ Datos de la Clienta';
+    document.getElementById('customer-id').value = c.id;
+    document.getElementById('customer-name').value = c.name || '';
+    document.getElementById('customer-tiktok').value = c.tiktok || '';
+    document.getElementById('customer-phone').value = c.phone || '';
+    document.getElementById('customer-shipping-method').value = c.shipping_method || '';
+    document.getElementById('customer-address').value = c.address || '';
+    document.getElementById('customer-city').value = c.city || '';
+    document.getElementById('customer-notes').value = c.notes || '';
+    this.openModal('modal-customer');
+  },
+
+  async saveCustomer(e) {
+    e.preventDefault();
+    const id = document.getElementById('customer-id').value;
+    const payload = {
+      name: document.getElementById('customer-name').value.trim(),
+      tiktok: document.getElementById('customer-tiktok').value.trim(),
+      phone: document.getElementById('customer-phone').value.trim(),
+      shipping_method: document.getElementById('customer-shipping-method').value,
+      address: document.getElementById('customer-address').value.trim(),
+      city: document.getElementById('customer-city').value.trim(),
+      notes: document.getElementById('customer-notes').value.trim()
+    };
+
+    try {
+      if (id) {
+        await API.updateCustomer(id, payload);
+        this.toast('Datos de clienta actualizados');
+      } else {
+        await API.createCustomer(payload);
+        this.toast('Clienta guardada');
+      }
+      this.closeAllModals();
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
+  },
+
+  // ----------------------------------------------------------------------------
+  // 4. CONTROL (SOLO PARA YANET / ADMINISTRADORAS)
+  // ----------------------------------------------------------------------------
+  async renderControl() {
+    this.renderControlSummaryAndBales();
+    this.switchControlTab(this.controlTab || 'actividad', false);
+    await this.loadActivityLogs();
+    await this.loadUsers();
+  },
+
+  switchControlTab(tab, reload = true) {
+    this.controlTab = ['fardos', 'equipo'].includes(tab) ? tab : 'actividad';
+    document.querySelectorAll('.control-subtab-btn').forEach(btn => {
+      btn.classList.toggle('active', btn.dataset.ctrlTab === this.controlTab);
+    });
+    document.getElementById('ctrl-panel-actividad').style.display = this.controlTab === 'actividad' ? 'block' : 'none';
+    document.getElementById('ctrl-panel-fardos').style.display = this.controlTab === 'fardos' ? 'block' : 'none';
+    document.getElementById('ctrl-panel-equipo').style.display = this.controlTab === 'equipo' ? 'block' : 'none';
+
+    if (reload) {
+      if (this.controlTab === 'actividad') this.loadActivityLogs();
+      if (this.controlTab === 'fardos') this.renderControlSummaryAndBales();
+      if (this.controlTab === 'equipo') this.loadUsers();
+    }
+  },
+
+  renderControlSummaryAndBales() {
     if (!this.metricsData) return;
     const { summary, balePerformance } = this.metricsData;
 
     const invested = Number(summary.totalBalesInvested || 0);
-    const sold = Number(summary.totalRevenue || 0);
+    const collected = Number(summary.totalCollected || 0);
     const pending = Number(summary.pendingReceivables || 0);
-    const realProfit = summary.realNetProfit !== undefined
-      ? Number(summary.realNetProfit)
-      : Number((sold - invested).toFixed(2));
+    const balance = collected - invested;
 
-    document.getElementById('kpi-invested').textContent = this.formatMoney(invested);
-    const balesCount = this.bales.length;
-    document.getElementById('kpi-invested-sub').textContent = balesCount === 0
-      ? 'Todavía no anotaste fardos'
-      : `${balesCount} fardo${balesCount === 1 ? '' : 's'} cargado${balesCount === 1 ? '' : 's'}`;
+    document.getElementById('ctrl-kpi-invested').textContent = this.formatMoney(invested);
+    document.getElementById('ctrl-kpi-invested-sub').textContent = this.bales.length === 0
+      ? 'Sin fardos cargados'
+      : `${this.bales.length} fardo${this.bales.length === 1 ? '' : 's'} cargado${this.bales.length === 1 ? '' : 's'}`;
 
-    document.getElementById('kpi-sold').textContent = this.formatMoney(sold);
-    const salesCount = this.sales.length;
-    if (salesCount === 0) {
-      document.getElementById('kpi-sold-sub').textContent = 'Todavía no hay ventas';
-    } else if (pending > 0) {
-      document.getElementById('kpi-sold-sub').textContent = `${salesCount} venta${salesCount === 1 ? '' : 's'} · Falta cobrar ${this.formatMoney(pending)}`;
-    } else {
-      document.getElementById('kpi-sold-sub').textContent = `${salesCount} venta${salesCount === 1 ? '' : 's'} · ¡Todo cobrado!`;
-    }
+    document.getElementById('ctrl-kpi-collected').textContent = this.formatMoney(collected);
+    document.getElementById('ctrl-kpi-collected-sub').textContent = invested > 0
+      ? (balance >= 0 ? `Ganancia neta: ${this.formatMoney(balance)}` : `Faltan ${this.formatMoney(Math.abs(balance))} para cubrir fardos`)
+      : 'Plata ya ingresada';
 
-    const profitCard = document.getElementById('kpi-profit-card');
-    const profitEl = document.getElementById('kpi-profit');
-    const profitSub = document.getElementById('kpi-profit-sub');
+    document.getElementById('ctrl-kpi-pending').textContent = this.formatMoney(pending);
+    const resCount = Number(summary.reservedSalesCount || 0);
+    document.getElementById('ctrl-kpi-pending-sub').textContent = resCount > 0
+      ? `${resCount} prenda${resCount === 1 ? '' : 's'} en Falta Pagar`
+      : 'Sin pagos pendientes';
 
-    profitEl.textContent = realProfit < 0
-      ? `-${this.formatMoney(Math.abs(realProfit))}`
-      : this.formatMoney(realProfit);
-
-    if (invested === 0 && sold === 0) {
-      profitCard.classList.add('is-pending');
-      profitSub.textContent = 'Anotá tu primer fardo o venta';
-    } else if (realProfit >= 0) {
-      profitCard.classList.remove('is-pending');
-      profitSub.textContent = '¡Ya cubriste los fardos! Es ganancia pura';
-    } else {
-      profitCard.classList.add('is-pending');
-      profitSub.textContent = `Te faltan ${this.formatMoney(Math.abs(realProfit))} para cubrir los fardos`;
-    }
-
-    // Barras de progreso por fardo
-    const listEl = document.getElementById('inicio-bales-progress');
-    if (!listEl) return;
-
+    const balesList = document.getElementById('ctrl-bales-list');
+    if (!balesList) return;
     const list = balePerformance || [];
     if (list.length === 0) {
-      listEl.innerHTML = `
-        <div class="empty-state-card">
-          <div class="empty-state-icon">📦</div>
-          <h4>Todavía no anotaste ningún fardo</h4>
-          <p>Cargá tu primer fardo para ver cuánto vas recuperando con cada venta.</p>
-          <button type="button" class="btn btn-gold" onclick="App.chooseNewBale()">+ Anotar mi primer fardo</button>
-        </div>
-      `;
+      balesList.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">📦</div><h4>Sin fardos anotados</h4><p>Anotá el costo de cada fardo si querés ver cuánto van recuperando.</p></div>`;
       return;
     }
 
-    listEl.innerHTML = list.map(b => {
+    balesList.innerHTML = list.map(b => {
       const bInvested = Number(b.invested_cost || 0);
       const bRecovered = Number(b.recovered_revenue || 0);
-      const pct = b.recoveryProgress !== undefined
-        ? Number(b.recoveryProgress)
-        : (bInvested > 0 ? Math.min(100, Math.round((bRecovered / bInvested) * 100)) : 0);
-      const rawPct = b.rawProgress !== undefined
-        ? Number(b.rawProgress)
-        : (bInvested > 0 ? Math.round((bRecovered / bInvested) * 100) : 0);
-      const isPaidOff = Boolean(b.isPaidOff) || (bInvested > 0 && bRecovered >= bInvested);
-      const avail = Number(b.available_pieces || 0);
-      const soldPieces = Number(b.sold_pieces || 0);
-
-      let copyLine = '';
-      if (bInvested <= 0) {
-        copyLine = `Vendiste ${this.formatMoney(bRecovered)} (sin costo cargado)`;
-      } else if (isPaidOff) {
-        const extra = Math.max(0, bRecovered - bInvested);
-        copyLine = `${this.formatMoney(bRecovered)} de ${this.formatMoney(bInvested)} · +${this.formatMoney(extra)} de ganancia`;
-      } else {
-        copyLine = `Recuperaste el ${rawPct}% (${this.formatMoney(bRecovered)} de ${this.formatMoney(bInvested)})`;
-      }
+      const bReserved = Number(b.reserved_revenue || 0);
+      const pct = bInvested > 0 ? Math.min(100, Math.round((bRecovered / bInvested) * 100)) : 0;
+      const rawPct = bInvested > 0 ? Math.round((bRecovered / bInvested) * 100) : 0;
+      const isPaidOff = bInvested > 0 && bRecovered >= bInvested;
 
       return `
-        <div class="bale-progress-card ${isPaidOff ? 'is-paid-off' : ''}" onclick="App.openBaleInRopa(${b.id})" role="button" tabindex="0">
+        <div class="bale-progress-card ${isPaidOff ? 'is-paid-off' : ''}" style="cursor:default;">
           ${isPaidOff ? `<div class="bale-paid-badge">🏆 ¡Fardo pagado! Todo lo demás es ganancia</div>` : ''}
           <div class="bale-progress-top">
             <div>
               <div class="bale-progress-name">${this.escapeHtml(b.name)}</div>
-              <div class="bale-progress-copy">${this.escapeHtml(copyLine)}</div>
+              <div class="bale-progress-copy">${bInvested > 0
+                ? `Cobrado: ${this.formatMoney(bRecovered)} de ${this.formatMoney(bInvested)} (${rawPct}%)${bReserved > 0 ? ` · ${this.formatMoney(bReserved)} por cobrar` : ''}`
+                : `Cobrado: ${this.formatMoney(bRecovered)} (sin costo cargado)`}</div>
             </div>
-            <strong style="font-size:1.1rem; color:${isPaidOff ? '#047857' : 'var(--pink-deep)'};">${bInvested > 0 ? `${Math.min(100, pct)}%` : ''}</strong>
+            <div style="display:flex; gap:0.35rem;">
+              <button type="button" class="btn-garment-icon" style="width:36px; height:36px;" onclick="App.openEditBaleModal(${b.id})">✏️</button>
+              <button type="button" class="btn-garment-icon btn-del" style="width:36px; height:36px;" onclick="App.deleteBale(${b.id})">🗑️</button>
+            </div>
           </div>
           <div class="bale-progress-track">
-            <div class="bale-progress-fill ${isPaidOff ? 'is-paid-off' : ''}" style="width:${bInvested > 0 ? pct : 0}%;"></div>
-          </div>
-          <div class="bale-progress-meta">
-            <span>${avail} disponible${avail === 1 ? '' : 's'} · ${soldPieces} vendida${soldPieces === 1 ? '' : 's'}</span>
-            <span class="bale-progress-link">Ver prendas →</span>
+            <div class="bale-progress-fill ${isPaidOff ? 'is-paid-off' : ''}" style="width:${pct}%;"></div>
           </div>
         </div>
       `;
     }).join('');
   },
 
-  openBaleInRopa(baleId) {
-    this.selectedBaleFilter = Number(baleId);
-    this.selectedStatusFilter = 'disponible';
-    this.ropaSearch = '';
-    const searchEl = document.getElementById('ropa-search');
-    if (searchEl) searchEl.value = '';
-    this.switchTab('ropa');
+  selectActivityUserChip(userId) {
+    this.activityUserFilter = userId ? String(userId) : '';
+    this.loadActivityLogs();
   },
 
-  // ----------------------------------------------------------------------------
-  // 2. VISTA: MI ROPA (FARDOS + STOCK UNIFICADOS)
-  // ----------------------------------------------------------------------------
-  selectBaleChip(value) {
-    if (value === 'all' || value === 'none') {
-      this.selectedBaleFilter = value;
-    } else {
-      this.selectedBaleFilter = parseInt(value, 10);
+  getActionBadgeMeta(action) {
+    switch (action) {
+      case 'anotar_venta': return { label: 'Anotó venta', cls: 'badge-action-sale' };
+      case 'cobrar': return { label: 'Marcó pago', cls: 'badge-action-create' };
+      case 'despachar': return { label: 'Despachó', cls: 'badge-action-session' };
+      case 'baja': return { label: 'Dio de baja', cls: 'badge-action-delete' };
+      case 'crear': return { label: 'Creó', cls: 'badge-action-create' };
+      case 'editar': return { label: 'Editó', cls: 'badge-action-edit' };
+      case 'eliminar': return { label: 'Borró', cls: 'badge-action-delete' };
+      case 'login': return { label: 'Ingresó', cls: 'badge-action-session' };
+      case 'logout': return { label: 'Salió', cls: 'badge-action-session' };
+      default: return { label: action || 'Acción', cls: 'badge-action-edit' };
     }
-    this.renderRopa();
   },
 
-  selectStatusFilter(status) {
-    this.selectedStatusFilter = status === 'vendido' ? 'vendido' : 'disponible';
-    this.renderRopa();
-  },
+  async loadActivityLogs() {
+    const listEl = document.getElementById('ctrl-activity-list');
+    const chipsEl = document.getElementById('ctrl-team-chips');
+    const actionSelect = document.getElementById('act-filter-action');
+    const searchInput = document.getElementById('act-filter-search');
 
-  onRopaSearch(val) {
-    this.ropaSearch = String(val || '').trim().toLowerCase();
-    this.renderRopa();
-  },
+    try {
+      const res = await API.getActivity({
+        user_id: this.activityUserFilter,
+        action: actionSelect ? actionSelect.value : '',
+        search: searchInput ? searchInput.value.trim() : '',
+        limit: 120
+      });
+      const { logs, users } = res.data;
+      this.allUsersCache = users || [];
 
-  getGarmentsMatchingBaleAndSearch() {
-    return this.garments.filter(g => {
-      if (this.selectedBaleFilter === 'none') {
-        if (g.bale_id) return false;
-      } else if (typeof this.selectedBaleFilter === 'number') {
-        if (Number(g.bale_id) !== this.selectedBaleFilter) return false;
+      if (chipsEl) {
+        const chips = [
+          { id: '', label: 'Ver todo' },
+          ...this.allUsersCache.map(u => ({ id: String(u.id), label: u.display_name }))
+        ];
+        chipsEl.innerHTML = chips.map(ch =>
+          `<button type="button" class="bale-chip ${this.activityUserFilter === ch.id ? 'active' : ''}" onclick="App.selectActivityUserChip('${ch.id}')">${this.escapeHtml(ch.label)}</button>`
+        ).join('');
       }
-      if (this.ropaSearch) {
-        const hay = `${g.name || ''} ${g.sku || ''} ${g.bale_name || ''}`.toLowerCase();
-        if (!hay.includes(this.ropaSearch)) return false;
+
+      if (!listEl) return;
+      if (!logs || logs.length === 0) {
+        listEl.innerHTML = `<div style="text-align:center; padding:2.5rem 1rem; color:var(--text-muted); font-weight:700;">No hay movimientos para mostrar con este filtro.</div>`;
+        return;
       }
-      return true;
-    });
-  },
 
-  renderRopa() {
-    const chipsContainer = document.getElementById('ropa-bale-chips');
-    const bannerEl = document.getElementById('selected-bale-banner');
-    const listEl = document.getElementById('ropa-garments-list');
-    if (!chipsContainer || !listEl) return;
-
-    // 1. Chips de fardos
-    const hasLoose = this.garments.some(g => !g.bale_id && g.brand !== 'Venta rápida');
-    const chips = [
-      { value: 'all', label: 'Todos' },
-      ...this.bales.map(b => ({ value: String(b.id), label: b.name }))
-    ];
-    if (hasLoose || this.selectedBaleFilter === 'none') {
-      chips.push({ value: 'none', label: 'Sin fardo' });
-    }
-
-    chipsContainer.innerHTML = chips.map(ch => {
-      const isActive = String(this.selectedBaleFilter) === ch.value;
-      return `<button type="button" class="bale-chip ${isActive ? 'active' : ''}" onclick="App.selectBaleChip('${ch.value}')">${this.escapeHtml(ch.label)}</button>`;
-    }).join('');
-
-    // 2. Contadores y toggle Disponibles / Vendidas
-    const matched = this.getGarmentsMatchingBaleAndSearch();
-    const availCount = matched.filter(g => g.status !== 'vendido').length;
-    const soldCount = matched.filter(g => g.status === 'vendido').length;
-
-    document.getElementById('count-disponible').textContent = String(availCount);
-    document.getElementById('count-vendido').textContent = String(soldCount);
-    document.getElementById('btn-status-disponible').classList.toggle('active', this.selectedStatusFilter === 'disponible');
-    document.getElementById('btn-status-vendido').classList.toggle('active', this.selectedStatusFilter === 'vendido');
-
-    // 3. Banner contextual si hay un fardo seleccionado
-    if (bannerEl) {
-      if (typeof this.selectedBaleFilter === 'number') {
-        const bale = this.bales.find(b => b.id === this.selectedBaleFilter);
-        if (bale) {
-          const bCost = Number(bale.calculated_total_cost || bale.purchase_cost || 0);
-          const bRec = Number(bale.total_recovered || 0);
-          const pct = bCost > 0 ? Math.round((bRec / bCost) * 100) : 0;
-          const isPaidOff = bCost > 0 && bRec >= bCost;
-          bannerEl.style.display = 'flex';
-          bannerEl.innerHTML = `
-            <div class="selected-bale-info">
-              <h4>📦 ${this.escapeHtml(bale.name)}</h4>
-              <p>${bCost > 0
-                ? (isPaidOff
-                    ? `🏆 ¡Fardo pagado! Recuperaste ${this.formatMoney(bRec)} de ${this.formatMoney(bCost)}`
-                    : `Recuperaste el ${pct}% (${this.formatMoney(bRec)} de ${this.formatMoney(bCost)})`)
-                : `Costo: ${this.formatMoney(bCost)} · Recuperado: ${this.formatMoney(bRec)}`}</p>
-            </div>
-            <div class="selected-bale-actions">
-              <button type="button" class="btn btn-sm btn-primary-pink" onclick="App.chooseNewGarment(${bale.id})">+ Agregar prenda a este fardo</button>
-              <button type="button" class="btn-garment-icon" title="Editar fardo" onclick="App.openEditBaleModal(${bale.id})">✏️</button>
-              <button type="button" class="btn-garment-icon btn-del" title="Borrar fardo" onclick="App.deleteBale(${bale.id})">🗑️</button>
-            </div>
-          `;
-        } else {
-          bannerEl.style.display = 'none';
-        }
-      } else {
-        bannerEl.style.display = 'none';
-      }
-    }
-
-    // 4. Tarjetas de prendas
-    const filtered = matched.filter(g => this.selectedStatusFilter === 'vendido'
-      ? g.status === 'vendido'
-      : g.status !== 'vendido'
-    );
-
-    if (filtered.length === 0) {
-      const isAvail = this.selectedStatusFilter === 'disponible';
-      const emptyBaleId = typeof this.selectedBaleFilter === 'number' ? this.selectedBaleFilter : null;
-      listEl.innerHTML = `
-        <div class="empty-state-card">
-          <div class="empty-state-icon">${isAvail ? '👗' : '🎉'}</div>
-          <h4>${isAvail ? 'No hay prendas disponibles acá' : 'Todavía no hay prendas vendidas acá'}</h4>
-          <p>${this.ropaSearch
-            ? 'Probá con otra palabra en el buscador.'
-            : (isAvail ? 'Tocá "+ Nuevo" para cargar un fardo o agregar tu próxima prenda.' : 'Cuando marques una prenda como "¡Vendida!", va a aparecer acá.')}</p>
-          ${isAvail && !this.ropaSearch
-            ? `<button type="button" class="btn btn-primary-pink" onclick="${emptyBaleId ? `App.chooseNewGarment(${emptyBaleId})` : 'App.openNewChoiceModal()'}">${emptyBaleId ? '+ Agregar prenda a este fardo' : '+ Nuevo'}</button>`
-            : ''}
-        </div>
-      `;
-      return;
-    }
-
-    listEl.innerHTML = filtered.map(g => {
-      const isSold = g.status === 'vendido';
-      const baleLabel = g.bale_name ? `<span class="garment-bale-tag">📦 ${this.escapeHtml(g.bale_name)}</span>` : '';
-      const skuLabel = g.sku ? `<span class="sku-chip" style="font-size:0.74rem;">${this.escapeHtml(g.sku)}</span>` : '';
-
-      return `
-        <div class="garment-card ${isSold ? 'is-sold' : ''}">
-          <div class="garment-card-top">
-            <div style="min-width:0;">
-              <div class="garment-card-title">${this.escapeHtml(g.name)}</div>
-              <div class="garment-card-meta">
-                ${skuLabel}
-                ${baleLabel}
+      listEl.innerHTML = logs.map(log => {
+        const meta = this.getActionBadgeMeta(log.action);
+        const initial = (log.display_name || log.username || '?').trim().charAt(0).toUpperCase();
+        return `
+          <div class="activity-feed-item">
+            <span class="user-avatar-mini">${this.escapeHtml(initial)}</span>
+            <div class="activity-feed-body">
+              <div class="activity-feed-top">
+                <div style="display:flex; align-items:center; gap:0.45rem; flex-wrap:wrap;">
+                  <strong style="color:var(--text-primary);">${this.escapeHtml(log.display_name)}</strong>
+                  <span class="badge ${meta.cls}">${this.escapeHtml(meta.label)}</span>
+                </div>
+                <span class="activity-feed-time">${this.escapeHtml(this.formatDateTime(log.created_at))}</span>
               </div>
+              <div class="activity-feed-text">${this.escapeHtml(log.summary)}</div>
             </div>
-            <div class="garment-card-price">${this.formatMoney(g.sale_price)}</div>
           </div>
-
-          <div class="garment-card-actions">
-            ${isSold
-              ? `<span class="sold-pill-badge">✓ Vendida</span>`
-              : `<button type="button" class="btn-sold-cta" onclick="App.openQuickSellModal(${g.id})">¡Vendida!</button>`}
-            <button type="button" class="btn-garment-icon" title="Editar prenda" onclick="App.openEditGarmentModal(${g.id})">✏️</button>
-            <button type="button" class="btn-garment-icon btn-del" title="Borrar prenda" onclick="App.deleteGarment(${g.id})">🗑️</button>
-          </div>
-        </div>
-      `;
-    }).join('');
+        `;
+      }).join('');
+    } catch (err) {
+      this.toast('Error al cargar actividad: ' + err.message, 'error');
+    }
   },
 
-  // ----------------------------------------------------------------------------
-  // SELECTOR "+ NUEVO" Y MODALES DE FARDO / PRENDA
-  // ----------------------------------------------------------------------------
-  openNewChoiceModal() {
-    this.openModal('modal-new-choice');
-  },
-
-  chooseNewBale() {
-    this.closeAllModals();
-    document.getElementById('bale-modal-title').textContent = '📦 Anotar Fardo nuevo';
+  openNewBaleModal() {
+    document.getElementById('bale-modal-title').textContent = '📦 Anotar Fardo';
     document.getElementById('form-bale').reset();
     document.getElementById('bale-id').value = '';
     document.getElementById('bale-date').value = new Date().toISOString().slice(0, 10);
     this.openModal('modal-bale');
-    setTimeout(() => document.getElementById('bale-name')?.focus(), 80);
   },
 
   openEditBaleModal(id) {
@@ -721,8 +1155,7 @@ const App = {
     document.getElementById('bale-id').value = bale.id;
     document.getElementById('bale-name').value = bale.name || '';
     document.getElementById('bale-purchase-cost').value = bale.calculated_total_cost || bale.purchase_cost || 0;
-    const rawDate = bale.arrival_date ? String(bale.arrival_date).slice(0, 10) : '';
-    document.getElementById('bale-date').value = rawDate;
+    document.getElementById('bale-date').value = bale.arrival_date ? String(bale.arrival_date).slice(0, 10) : '';
     this.openModal('modal-bale');
   },
 
@@ -731,7 +1164,7 @@ const App = {
     const id = document.getElementById('bale-id').value;
     const name = document.getElementById('bale-name').value.trim();
     const cost = parseFloat(document.getElementById('bale-purchase-cost').value) || 0;
-    const dateVal = document.getElementById('bale-date').value || new Date().toISOString().slice(0, 10);
+    const arrivalDate = document.getElementById('bale-date').value || new Date().toISOString().slice(0, 10);
 
     try {
       if (id) {
@@ -741,21 +1174,18 @@ const App = {
           shipping_cost: 0,
           customs_cost: 0,
           other_expenses: 0,
-          arrival_date: dateVal
+          arrival_date: arrivalDate
         });
         this.toast('Fardo actualizado');
       } else {
-        const res = await API.createBale({
+        await API.createBale({
           name,
-          category: 'Varios',
+          category: 'TikTok Live',
           purchase_cost: cost,
-          arrival_date: dateVal,
+          arrival_date: arrivalDate,
           status: 'abierto_activo'
         });
-        if (res.data && res.data.id) {
-          this.selectedBaleFilter = res.data.id;
-        }
-        this.toast('¡Fardo anotado!');
+        this.toast('Fardo guardado');
       }
       this.closeAllModals();
       await this.refreshBusinessData();
@@ -765,10 +1195,9 @@ const App = {
   },
 
   async deleteBale(id) {
-    if (!confirm('¿Segura que querés borrar este fardo? Las prendas quedarán guardadas sin fardo.')) return;
+    if (!confirm('¿Segura que querés borrar este fardo?')) return;
     try {
       await API.deleteBale(id);
-      if (this.selectedBaleFilter === id) this.selectedBaleFilter = 'all';
       this.toast('Fardo borrado');
       await this.refreshBusinessData();
     } catch (err) {
@@ -776,467 +1205,79 @@ const App = {
     }
   },
 
-  populateGarmentBaleSelect(selectedId = '') {
-    const select = document.getElementById('garment-bale-id');
-    if (!select) return;
-    select.innerHTML = `<option value="">Sin fardo / Ropa suelta</option>` + this.bales.map(b =>
-      `<option value="${b.id}">${this.escapeHtml(b.name)}</option>`
-    ).join('');
-    select.value = selectedId ? String(selectedId) : '';
-  },
-
-  chooseNewGarment(preselectedBaleId = null) {
-    this.closeAllModals();
-    document.getElementById('garment-modal-title').textContent = '👗 Agregar Prenda';
-    document.getElementById('form-garment').reset();
-    document.getElementById('garment-id').value = '';
-
-    const defaultBaleId = preselectedBaleId !== null
-      ? preselectedBaleId
-      : (typeof this.selectedBaleFilter === 'number' ? this.selectedBaleFilter : '');
-    this.populateGarmentBaleSelect(defaultBaleId);
-
-    this.openModal('modal-garment');
-    setTimeout(() => document.getElementById('garment-name')?.focus(), 80);
-  },
-
-  openEditGarmentModal(id) {
-    const garment = this.garments.find(g => g.id === id);
-    if (!garment) return;
-
-    document.getElementById('garment-modal-title').textContent = '✏️ Editar Prenda';
-    document.getElementById('garment-id').value = garment.id;
-    document.getElementById('garment-name').value = garment.name || '';
-    document.getElementById('garment-sale-price').value = garment.sale_price ?? '';
-    document.getElementById('garment-sku').value = garment.sku || '';
-    this.populateGarmentBaleSelect(garment.bale_id || '');
-    this.openModal('modal-garment');
-  },
-
-  async saveGarment(e) {
-    e.preventDefault();
-    const id = document.getElementById('garment-id').value;
-    const name = document.getElementById('garment-name').value.trim();
-    const salePrice = parseFloat(document.getElementById('garment-sale-price').value) || 0;
-    const baleIdVal = document.getElementById('garment-bale-id').value;
-    const skuVal = document.getElementById('garment-sku').value.trim();
-
-    try {
-      if (id) {
-        const payload = {
-          name,
-          sale_price: salePrice,
-          bale_id: baleIdVal ? parseInt(baleIdVal, 10) : null
-        };
-        if (skuVal) payload.sku = skuVal;
-        await API.updateGarment(id, payload);
-        this.toast('Prenda actualizada');
-      } else {
-        await API.createGarment({
-          name,
-          sale_price: salePrice,
-          bale_id: baleIdVal ? parseInt(baleIdVal, 10) : null,
-          sku: skuVal,
-          category: 'Varios',
-          status: 'disponible'
-        });
-        this.toast('¡Prenda agregada!');
-      }
-      this.closeAllModals();
-      await this.refreshBusinessData();
-    } catch (err) {
-      this.toast(err.message, 'error');
-    }
-  },
-
-  async deleteGarment(id) {
-    if (!confirm('¿Segura que querés borrar esta prenda?')) return;
-    try {
-      await API.deleteGarment(id);
-      this.toast('Prenda borrada');
-      await this.refreshBusinessData();
-    } catch (err) {
-      this.toast(err.message, 'error');
-    }
-  },
-
-  // ----------------------------------------------------------------------------
-  // FLUJO DE VENTA EN 2 CLICS ("¡VENDIDA!")
-  // ----------------------------------------------------------------------------
-  openQuickSellModal(garmentId) {
-    const garment = this.garments.find(g => g.id === garmentId);
-    if (!garment) return;
-
-    document.getElementById('sell-garment-id').value = garment.id;
-    document.getElementById('sell-garment-preview').innerHTML = `
-      <span>${this.escapeHtml(garment.name)}</span>
-      <span style="color:var(--pink-deep);">${this.formatMoney(garment.sale_price)}</span>
-    `;
-    document.getElementById('sell-buyer-name').value = '';
-    document.getElementById('sell-final-price').value = Number(garment.sale_price || 0);
-    this.setSellPaidState(true);
-
-    this.openModal('modal-quick-sell');
-    setTimeout(() => document.getElementById('sell-buyer-name')?.focus(), 80);
-  },
-
-  setSellPaidState(isPaid) {
-    this.sellPaidState = Boolean(isPaid);
-    const yesBtn = document.getElementById('btn-sell-paid-yes');
-    const noBtn = document.getElementById('btn-sell-paid-no');
-    if (yesBtn) yesBtn.className = `pay-toggle-btn ${this.sellPaidState ? 'active-paid' : ''}`;
-    if (noBtn) noBtn.className = `pay-toggle-btn ${!this.sellPaidState ? 'active-owes' : ''}`;
-  },
-
-  async submitQuickSell(e) {
-    e.preventDefault();
-    const garmentId = parseInt(document.getElementById('sell-garment-id').value, 10);
-    const buyerName = document.getElementById('sell-buyer-name').value.trim();
-    const finalPrice = parseFloat(document.getElementById('sell-final-price').value);
-    const btn = document.getElementById('btn-confirm-sell');
-
-    if (Number.isNaN(finalPrice) || finalPrice < 0) {
-      this.toast('Revisá el precio final', 'error');
-      return;
-    }
-
-    btn.disabled = true;
-    try {
-      await API.createSale({
-        buyer_name: buyerName,
-        items: [{ id: garmentId, final_price: finalPrice }],
-        payment_status: this.sellPaidState ? 'pagado' : 'pendiente',
-        amount_paid: this.sellPaidState ? finalPrice : 0
-      });
-
-      this.closeAllModals();
-      this.toast(this.sellPaidState ? '🎉 ¡Venta anotada y cobrada!' : '⏳ Venta anotada como "Me debe"');
-      await this.refreshBusinessData();
-    } catch (err) {
-      this.toast(err.message, 'error');
-    } finally {
-      btn.disabled = false;
-    }
-  },
-
-  // ----------------------------------------------------------------------------
-  // 3. VISTA: VENTAS (HISTORIAL + CLIENTAS)
-  // ----------------------------------------------------------------------------
-  selectSalesFilter(filter) {
-    this.salesFilter = ['pending', 'paid'].includes(filter) ? filter : 'all';
-    this.renderVentas();
-  },
-
-  renderVentas() {
-    const listEl = document.getElementById('ventas-list');
-    const bannerEl = document.getElementById('ventas-pending-banner');
-    if (!listEl) return;
-
-    const pendingSales = this.sales.filter(s => s.payment_status !== 'pagado');
-    const paidSales = this.sales.filter(s => s.payment_status === 'pagado');
-
-    document.getElementById('sales-count-all').textContent = String(this.sales.length);
-    document.getElementById('sales-count-pending').textContent = String(pendingSales.length);
-    document.getElementById('sales-count-paid').textContent = String(paidSales.length);
-
-    document.querySelectorAll('.sales-filter-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.salesFilter === this.salesFilter);
-    });
-
-    if (bannerEl) {
-      if (pendingSales.length > 0) {
-        const pendingTotal = pendingSales.reduce((sum, s) => sum + Math.max(0, Number(s.total_amount || 0) - Number(s.amount_paid || 0)), 0);
-        bannerEl.style.display = 'flex';
-        bannerEl.textContent = `⏳ Te deben ${this.formatMoney(pendingTotal)} en ${pendingSales.length} venta${pendingSales.length === 1 ? '' : 's'}`;
-      } else {
-        bannerEl.style.display = 'none';
-      }
-    }
-
-    const filtered = this.salesFilter === 'pending'
-      ? pendingSales
-      : (this.salesFilter === 'paid' ? paidSales : this.sales);
-
-    if (filtered.length === 0) {
-      const emptyMsg = this.salesFilter === 'pending'
-        ? { icon: '🎉', title: '¡Nadie te debe plata!', text: 'Todas tus ventas están al día.' }
-        : (this.salesFilter === 'paid'
-            ? { icon: '🧾', title: 'Todavía no hay ventas pagadas', text: 'Cuando cobres una prenda, va a aparecer acá.' }
-            : { icon: '🛍️', title: 'Todavía no hay ventas', text: 'Entrá a "Mi Ropa" y tocá "¡Vendida!" en la primera prenda que vendas.' });
-      listEl.innerHTML = `
-        <div class="empty-state-card">
-          <div class="empty-state-icon">${emptyMsg.icon}</div>
-          <h4>${emptyMsg.title}</h4>
-          <p>${emptyMsg.text}</p>
-        </div>
-      `;
-      return;
-    }
-
-    listEl.innerHTML = filtered.map(s => {
-      const isPending = s.payment_status !== 'pagado';
-      const total = Number(s.total_amount || 0);
-      const paid = Number(s.amount_paid || 0);
-      const remaining = Math.max(0, total - paid);
-      const buyer = s.customer_name || s.customer_instagram || 'Sin nombre';
-      const igExtra = s.customer_name && s.customer_instagram && s.customer_instagram !== s.customer_name
-        ? ` <span style="color:var(--text-muted); font-weight:700; font-size:0.86rem;">(${this.escapeHtml(s.customer_instagram)})</span>`
-        : '';
-      const itemsText = s.items_summary || `${s.items_count || 1} prenda${s.items_count === 1 ? '' : 's'}`;
-
-      const statusHtml = isPending
-        ? `<span class="badge badge-amber">⏳ Falta pagar${paid > 0 ? ` ${this.formatMoney(remaining)}` : ''}</span>`
-        : `<span class="badge badge-green">✓ Pagada</span>`;
-
-      return `
-        <div class="sale-card ${isPending ? 'is-pending' : ''}">
-          <div class="sale-card-top">
-            <div style="min-width:0;">
-              <div class="sale-card-buyer">${this.escapeHtml(buyer)}${igExtra}</div>
-              <div class="sale-card-items">👗 ${this.escapeHtml(itemsText)}</div>
-            </div>
-            <div class="sale-card-amount">${this.formatMoney(total)}</div>
-          </div>
-
-          <div class="sale-card-bottom">
-            <div style="display:flex; align-items:center; gap:0.55rem; flex-wrap:wrap;">
-              ${statusHtml}
-              <span class="sale-card-date">${this.escapeHtml(this.formatDateTime(s.sale_date))}</span>
-            </div>
-            ${isPending
-              ? `<button type="button" class="btn-mark-paid" onclick="App.markSaleAsPaid(${s.id}, ${total})">✓ Marcar como pagado</button>`
-              : ''}
-          </div>
-        </div>
-      `;
-    }).join('');
-  },
-
-  async markSaleAsPaid(saleId, totalAmount) {
-    try {
-      await API.updateSalePayment(saleId, 'pagado', totalAmount);
-      this.toast('✅ ¡Marcada como pagada!');
-      await this.refreshBusinessData();
-    } catch (err) {
-      this.toast(err.message, 'error');
-    }
-  },
-
-  // ----------------------------------------------------------------------------
-  // VISTA OCULTA ADMIN: ACTIVIDAD Y EQUIPO
-  // ----------------------------------------------------------------------------
-  async loadActivitySection() {
-    this.switchActivitySubtab(this.activitySubtab || 'logs', false);
-    await this.loadActivityLogs();
-    await this.loadUsers();
-  },
-
-  switchActivitySubtab(subtab, reload = true) {
-    this.activitySubtab = subtab === 'users' ? 'users' : 'logs';
-
-    document.querySelectorAll('.activity-subtab-btn').forEach(btn => {
-      btn.classList.toggle('active', btn.dataset.subtab === this.activitySubtab);
-    });
-
-    const logsPanel = document.getElementById('activity-panel-logs');
-    const usersPanel = document.getElementById('activity-panel-users');
-    if (logsPanel) logsPanel.style.display = this.activitySubtab === 'logs' ? 'block' : 'none';
-    if (usersPanel) usersPanel.style.display = this.activitySubtab === 'users' ? 'block' : 'none';
-
-    if (reload) {
-      if (this.activitySubtab === 'logs') this.loadActivityLogs();
-      else this.loadUsers();
-    }
-  },
-
-  getActionBadgeMeta(action) {
-    switch (action) {
-      case 'crear': return { label: 'Creó', cls: 'badge-action-create' };
-      case 'editar': return { label: 'Editó', cls: 'badge-action-edit' };
-      case 'eliminar': return { label: 'Borró', cls: 'badge-action-delete' };
-      case 'desempacar': return { label: 'Desempacó', cls: 'badge-action-create' };
-      case 'cobrar': return { label: 'Venta', cls: 'badge-action-sale' };
-      case 'actualizar_pago': return { label: 'Pago', cls: 'badge-action-edit' };
-      case 'login': return { label: 'Ingresó', cls: 'badge-action-session' };
-      case 'logout': return { label: 'Salió', cls: 'badge-action-session' };
-      default: return { label: action || 'Acción', cls: 'badge-action-edit' };
-    }
-  },
-
-  getEntityLabel(entity) {
-    const map = {
-      venta: 'Ventas',
-      prenda: 'Prendas',
-      fardo: 'Fardos',
-      clienta: 'Clientas',
-      gasto: 'Gastos',
-      usuario: 'Usuarios',
-      sesion: 'Sesión'
-    };
-    return map[entity] || entity || '-';
-  },
-
-  async loadActivityLogs() {
-    const tbody = document.getElementById('activity-tbody');
-    const userSelect = document.getElementById('act-filter-user');
-    const entitySelect = document.getElementById('act-filter-entity');
-    const actionSelect = document.getElementById('act-filter-action');
-    const searchInput = document.getElementById('act-filter-search');
-
-    const filters = {
-      user_id: userSelect ? userSelect.value : '',
-      entity_type: entitySelect ? entitySelect.value : '',
-      action: actionSelect ? actionSelect.value : '',
-      search: searchInput ? searchInput.value.trim() : '',
-      limit: 150
-    };
-
-    try {
-      const res = await API.getActivity(filters);
-      const { logs, summary, users } = res.data;
-      this.allUsersCache = users || [];
-
-      document.getElementById('act-kpi-total').textContent = String(summary.totalActions || 0);
-      document.getElementById('act-kpi-today').textContent = String(summary.todayActions || 0);
-      document.getElementById('act-kpi-users').textContent = String(summary.activeUsers || 0);
-      if (summary.topUser) {
-        document.getElementById('act-kpi-top').textContent = summary.topUser.display_name;
-        document.getElementById('act-kpi-top-sub').textContent = `${summary.topUser.count} movimiento${summary.topUser.count === 1 ? '' : 's'}`;
-      } else {
-        document.getElementById('act-kpi-top').textContent = '-';
-        document.getElementById('act-kpi-top-sub').textContent = 'Sin movimientos aún';
-      }
-
-      if (userSelect) {
-        const previousVal = userSelect.value;
-        userSelect.innerHTML = `<option value="">Todos los usuarios</option>` + (users || []).map(u =>
-          `<option value="${u.id}">${this.escapeHtml(u.display_name)} (@${this.escapeHtml(u.username)})</option>`
-        ).join('');
-        userSelect.value = previousVal;
-      }
-
-      if (!tbody) return;
-      if (!logs || logs.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="5" style="text-align:center; padding:3rem; color:var(--text-muted);">🌸 No hay movimientos para mostrar con estos filtros</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = logs.map(log => {
-        const meta = this.getActionBadgeMeta(log.action);
-        const initial = (log.display_name || log.username || '?').trim().charAt(0).toUpperCase();
-        return `
-          <tr>
-            <td data-label="Fecha y Hora" style="white-space:nowrap; font-size:0.84rem; color:var(--text-secondary);">
-              ${this.escapeHtml(this.formatDateTime(log.created_at))}
-            </td>
-            <td data-label="Usuario">
-              <div class="user-cell">
-                <span class="user-avatar-mini">${this.escapeHtml(initial)}</span>
-                <div>
-                  <div style="font-weight:800; color:var(--text-primary);">${this.escapeHtml(log.display_name)}</div>
-                  <div style="font-size:0.75rem; color:var(--text-muted);">@${this.escapeHtml(log.username)}</div>
-                </div>
-              </div>
-            </td>
-            <td data-label="Acción"><span class="badge ${meta.cls}">${this.escapeHtml(meta.label)}</span></td>
-            <td data-label="Módulo"><span class="sku-chip">${this.escapeHtml(this.getEntityLabel(log.entity_type))}</span></td>
-            <td data-label="Detalle" style="font-weight:600; color:var(--text-primary);">${this.escapeHtml(log.summary)}</td>
-          </tr>
-        `;
-      }).join('');
-    } catch (err) {
-      this.toast('Error al cargar actividad: ' + err.message, 'error');
-    }
-  },
-
   async loadUsers() {
-    const tbody = document.getElementById('users-tbody');
+    const listEl = document.getElementById('ctrl-users-list');
     try {
       const res = await API.getUsers();
       this.allUsersCache = res.data || [];
-      if (!tbody) return;
+      if (!listEl) return;
 
-      if (this.allUsersCache.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" style="text-align:center; padding:3rem; color:var(--text-muted);">No hay usuarios cargados</td></tr>`;
-        return;
-      }
-
-      tbody.innerHTML = this.allUsersCache.map(u => {
+      listEl.innerHTML = this.allUsersCache.map(u => {
         const isSelf = this.currentUser && u.id === this.currentUser.id;
         const roleBadge = u.role === 'admin'
-          ? `<span class="badge badge-action-sale">👑 Administradora</span>`
-          : `<span class="badge badge-action-session">🛍️ Vendedora</span>`;
+          ? `<span class="badge badge-action-sale">👑 Admin</span>`
+          : `<span class="badge badge-action-session">Equipo</span>`;
         const statusBadge = u.active
-          ? `<span class="badge badge-green">Activo</span>`
-          : `<span class="badge badge-action-delete">Desactivado</span>`;
+          ? `<span class="badge badge-green">Activa</span>`
+          : `<span class="badge badge-action-delete">Inactiva</span>`;
         const initial = (u.display_name || u.username || '?').trim().charAt(0).toUpperCase();
 
         return `
-          <tr>
-            <td data-label="Persona">
+          <div class="sale-card">
+            <div class="sale-card-top">
               <div class="user-cell">
                 <span class="user-avatar-mini">${this.escapeHtml(initial)}</span>
-                <div style="font-weight:800; color:var(--text-primary);">
-                  ${this.escapeHtml(u.display_name)} ${isSelf ? '<span style="font-size:0.75rem; color:var(--primary-pink);">(Vos)</span>' : ''}
+                <div>
+                  <div class="sale-card-buyer">${this.escapeHtml(u.display_name)} ${isSelf ? '<span style="font-size:0.78rem; color:var(--primary-pink);">(Vos)</span>' : ''}</div>
+                  <div class="audit-meta-line">@${this.escapeHtml(u.username)} • ${Number(u.actions_count || 0)} acciones</div>
                 </div>
               </div>
-            </td>
-            <td data-label="Usuario"><span class="sku-chip">@${this.escapeHtml(u.username)}</span></td>
-            <td data-label="Rol">${roleBadge}</td>
-            <td data-label="Estado">${statusBadge}</td>
-            <td data-label="Movimientos" style="font-weight:800;">${Number(u.actions_count || 0)}</td>
-            <td data-label="Último Ingreso" style="font-size:0.84rem; color:var(--text-secondary);">
-              ${u.last_login_at ? this.escapeHtml(this.formatDateTime(u.last_login_at)) : 'Nunca'}
-            </td>
-            <td data-label="Opciones" style="text-align:right; white-space:nowrap;">
-              <button class="btn btn-sm btn-ghost" onclick="App.openEditUserModal(${u.id})">✏️ Editar</button>
+              <div style="display:flex; gap:0.35rem; flex-wrap:wrap;">${roleBadge}${statusBadge}</div>
+            </div>
+            <div class="ops-actions-row">
+              <button type="button" class="btn btn-sm btn-outline-pink" onclick="App.openEditUserModal(${u.id})">✏️ Editar</button>
               ${!isSelf ? `
-                <button class="btn btn-sm btn-ghost" onclick="App.toggleUserActive(${u.id}, ${!u.active})">
-                  ${u.active ? '⏸️ Desactivar' : '▶️ Activar'}
-                </button>
-                <button class="btn btn-sm btn-ghost" style="color:#be123c;" onclick="App.deleteUser(${u.id})">🗑️ Borrar</button>
+                <button type="button" class="btn btn-sm btn-ghost" onclick="App.toggleUserActive(${u.id}, ${!u.active})">${u.active ? '⏸️ Desactivar' : '▶️ Activar'}</button>
+                <button type="button" class="btn btn-sm btn-cancel-sale" onclick="App.deleteUser(${u.id})">🗑️ Borrar</button>
               ` : ''}
-            </td>
-          </tr>
+            </div>
+          </div>
         `;
       }).join('');
     } catch (err) {
-      this.toast('Error al cargar usuarios: ' + err.message, 'error');
+      this.toast('Error al cargar equipo: ' + err.message, 'error');
     }
   },
 
   openNewUserModal() {
-    document.getElementById('user-modal-title').textContent = '✨ Nuevo Usuario';
+    document.getElementById('user-modal-title').textContent = '✨ Nueva Integrante';
     document.getElementById('form-user').reset();
     document.getElementById('user-id').value = '';
-    const usernameInput = document.getElementById('user-username');
-    usernameInput.disabled = false;
+    document.getElementById('user-username').disabled = false;
     document.getElementById('user-role').value = 'vendedora';
-    const passwordInput = document.getElementById('user-password');
-    passwordInput.required = true;
-    document.getElementById('user-password-hint').textContent = '(obligatoria, mínimo 4 caracteres)';
+    document.getElementById('user-password').required = true;
+    document.getElementById('user-password-hint').textContent = '(mín. 4 caracteres)';
     document.getElementById('user-active-group').style.display = 'none';
     document.getElementById('user-active').checked = true;
     this.openModal('modal-user');
   },
 
   openEditUserModal(id) {
-    const user = this.allUsersCache.find(u => u.id === id);
-    if (!user) return;
-
-    document.getElementById('user-modal-title').textContent = '✏️ Editar Usuario';
-    document.getElementById('user-id').value = user.id;
-    document.getElementById('user-display-name').value = user.display_name || '';
-    const usernameInput = document.getElementById('user-username');
-    usernameInput.value = user.username || '';
-    usernameInput.disabled = true;
-    document.getElementById('user-role').value = user.role === 'admin' ? 'admin' : 'vendedora';
-    const passwordInput = document.getElementById('user-password');
-    passwordInput.value = '';
-    passwordInput.required = false;
-    document.getElementById('user-password-hint').textContent = '(dejar vacío para no cambiarla)';
+    const u = this.allUsersCache.find(x => x.id === id);
+    if (!u) return;
+    document.getElementById('user-modal-title').textContent = '✏️ Editar Integrante';
+    document.getElementById('user-id').value = u.id;
+    document.getElementById('user-display-name').value = u.display_name || '';
+    const unInput = document.getElementById('user-username');
+    unInput.value = u.username || '';
+    unInput.disabled = true;
+    document.getElementById('user-role').value = u.role === 'admin' ? 'admin' : 'vendedora';
+    const pwInput = document.getElementById('user-password');
+    pwInput.value = '';
+    pwInput.required = false;
+    document.getElementById('user-password-hint').textContent = '(vacío = no cambiar)';
     document.getElementById('user-active-group').style.display = 'block';
-    document.getElementById('user-active').checked = Boolean(user.active);
+    document.getElementById('user-active').checked = Boolean(u.active);
     this.openModal('modal-user');
   },
 
@@ -1265,33 +1306,32 @@ const App = {
         this.toast('Usuario actualizado');
       } else {
         await API.createUser({ display_name: displayName, username, role, password, active: true });
-        this.toast('Usuario creado');
+        this.toast('Integrante agregada');
       }
       this.closeAllModals();
-      await this.loadActivitySection();
+      await this.renderControl();
     } catch (err) {
       this.toast(err.message, 'error');
     }
   },
 
   async toggleUserActive(id, nextActive) {
-    const label = nextActive ? 'activar' : 'desactivar';
-    if (!confirm(`¿Segura que querés ${label} este usuario?`)) return;
+    if (!confirm(`¿Segura que querés ${nextActive ? 'activar' : 'desactivar'} este usuario?`)) return;
     try {
       await API.updateUser(id, { active: nextActive });
       this.toast(nextActive ? 'Usuario activado' : 'Usuario desactivado');
-      await this.loadActivitySection();
+      await this.renderControl();
     } catch (err) {
       this.toast(err.message, 'error');
     }
   },
 
   async deleteUser(id) {
-    if (!confirm('¿Segura que querés borrar este usuario? Sus movimientos previos quedarán en el historial.')) return;
+    if (!confirm('¿Segura que querés borrar este usuario? Su historial queda guardado.')) return;
     try {
       await API.deleteUser(id);
       this.toast('Usuario borrado');
-      await this.loadActivitySection();
+      await this.renderControl();
     } catch (err) {
       this.toast(err.message, 'error');
     }

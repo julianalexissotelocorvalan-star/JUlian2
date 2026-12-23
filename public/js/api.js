@@ -184,6 +184,27 @@ const API = {
     });
   },
 
+  async updateSale(id, data) {
+    return this.request(`/sales/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data)
+    });
+  },
+
+  async updateSaleStatus(id, status) {
+    return this.request(`/sales/${id}/status`, {
+      method: 'PUT',
+      body: JSON.stringify({ status })
+    });
+  },
+
+  async shipSalesBatch(saleIds, customerLabel = '') {
+    return this.request('/sales/ship-batch', {
+      method: 'POST',
+      body: JSON.stringify({ sale_ids: saleIds, customer_label: customerLabel })
+    });
+  },
+
   async updateSalePayment(id, status, amount) {
     return this.request(`/sales/${id}/payment`, {
       method: 'PUT',

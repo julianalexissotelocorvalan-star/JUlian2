@@ -46,10 +46,57 @@ function normalizeUserRow(row) {
   };
 }
 
-// Ejecutar esquema SQL inicial si no existe y bootstrap opcional de admin
+function ensureColumns(tableName, columnDefs) {
+  const existingCols = new Set(
+    db.prepare(`PRAGMA table_info(${tableName})`).all().map(c => c.name)
+  );
+  for (const [colName, colDef] of Object.entries(columnDefs)) {
+    if (!existingCols.has(colName)) {
+      db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${colName} ${colDef}`);
+    }
+  }
+}
+
+// Ejecutar esquema SQL inicial si no existe, migrar columnas nuevas y bootstrap opcional de admin
 function initDatabase() {
   const schemaSql = fs.readFileSync(SCHEMA_PATH, 'utf-8');
   db.exec(schemaSql);
+
+  // Migraciones idempotentes para bases locales existentes
+  ensureColumns('customers', {
+    tiktok: "TEXT DEFAULT ''",
+    shipping_method: "TEXT DEFAULT ''",
+    updated_by_id: 'INTEGER',
+    updated_by_name: 'TEXT',
+    updated_at: 'TEXT'
+  });
+
+  ensureColumns('sales', {
+    item_code: 'TEXT',
+    workflow_status: "TEXT DEFAULT 'reservada'",
+    created_by_id: 'INTEGER',
+    created_by_name: 'TEXT',
+    paid_by_id: 'INTEGER',
+    paid_by_name: 'TEXT',
+    paid_at: 'TEXT',
+    shipped_by_id: 'INTEGER',
+    shipped_by_name: 'TEXT',
+    shipped_at: 'TEXT',
+    cancelled_by_id: 'INTEGER',
+    cancelled_by_name: 'TEXT',
+    cancelled_at: 'TEXT'
+  });
+
+  db.exec(`
+    UPDATE sales
+    SET workflow_status = CASE
+      WHEN payment_status = 'baja' THEN 'baja'
+      WHEN payment_status = 'pagado' AND (LOWER(COALESCE(delivery_status, '')) LIKE '%enviad%' OR LOWER(COALESCE(delivery_status, '')) LIKE '%entregad%') THEN 'entregada'
+      WHEN payment_status = 'pagado' THEN 'para_despachar'
+      ELSE 'reservada'
+    END
+    WHERE workflow_status IS NULL OR workflow_status = ''
+  `);
 
   const countRow = db.prepare('SELECT COUNT(*) AS count FROM users').get();
   const adminPassword = (process.env.ADMIN_PASSWORD || '').trim();
@@ -68,25 +115,38 @@ function initDatabase() {
 }
 
 // ------------------------------------------------------------------------------
-// CONSULTAS DE MÉTRICAS Y GRÁFICOS FINANCIEROS (DASHBOARD)
+// CONSULTAS DE MÉTRICAS Y GRÁFICOS FINANCIEROS (DASHBOARD / CONTROL)
 // ------------------------------------------------------------------------------
 function getDashboardMetrics() {
-  // 1. Ventas Totales y recaudación
+  // 1. Ventas Totales y recaudación (excluyendo bajas)
   const salesSummary = db.prepare(`
     SELECT 
-      COUNT(*) as total_sales_count,
-      COALESCE(SUM(total_amount), 0) as total_revenue,
-      COALESCE(SUM(amount_paid), 0) as total_collected,
-      COALESCE(SUM(CASE WHEN payment_status = 'pendiente' OR payment_status = 'seña_anticipo' THEN (total_amount - amount_paid) ELSE 0 END), 0) as pending_receivables
+      SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN 1 ELSE 0 END) as total_sales_count,
+      SUM(CASE WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN 1 ELSE 0 END) as reserved_sales_count,
+      SUM(CASE WHEN workflow_status = 'para_despachar' THEN 1 ELSE 0 END) as to_ship_sales_count,
+      SUM(CASE WHEN workflow_status = 'entregada' THEN 1 ELSE 0 END) as delivered_sales_count,
+      SUM(CASE WHEN workflow_status = 'baja' THEN 1 ELSE 0 END) as cancelled_sales_count,
+      COALESCE(SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN total_amount ELSE 0 END), 0) as total_revenue,
+      COALESCE(SUM(CASE
+        WHEN workflow_status IN ('para_despachar', 'entregada') THEN total_amount
+        WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN amount_paid
+        ELSE 0
+      END), 0) as total_collected,
+      COALESCE(SUM(CASE
+        WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN MAX(0, total_amount - amount_paid)
+        ELSE 0
+      END), 0) as pending_receivables
     FROM sales
   `).get();
 
-  // 2. Costo de mercancía vendida (COGS)
+  // 2. Costo de mercancía vendida (COGS excluyendo bajas)
   const cogsSummary = db.prepare(`
     SELECT 
-      COALESCE(SUM(unit_cost), 0) as cost_of_goods_sold,
-      COALESCE(SUM(profit), 0) as gross_profit
-    FROM sale_items
+      COALESCE(SUM(si.unit_cost), 0) as cost_of_goods_sold,
+      COALESCE(SUM(si.profit), 0) as gross_profit
+    FROM sale_items si
+    JOIN sales s ON si.sale_id = s.id
+    WHERE COALESCE(s.workflow_status, 'reservada') <> 'baja'
   `).get();
 
   // 3. Inversión Total en Fardos (Costos de compra + flete + aduana + acondicionamiento)
@@ -153,18 +213,22 @@ function getDashboardMetrics() {
       b.category,
       ROUND(b.purchase_cost + b.shipping_cost + b.customs_cost + b.other_expenses, 2) as invested_cost,
       b.actual_pieces as total_pieces,
-      COUNT(g.id) as registered_pieces,
-      SUM(CASE WHEN g.status = 'vendido' THEN 1 ELSE 0 END) as sold_pieces,
-      SUM(CASE WHEN g.status = 'disponible' THEN 1 ELSE 0 END) as available_pieces,
-      COALESCE(ROUND(SUM(CASE WHEN g.status = 'vendido' THEN si.unit_price ELSE 0 END), 2), 0) as recovered_revenue,
+      COUNT(DISTINCT g.id) as registered_pieces,
+      COUNT(DISTINCT CASE WHEN s.workflow_status IN ('para_despachar', 'entregada') THEN g.id END) as sold_pieces,
+      COUNT(DISTINCT CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN g.id END) as reserved_pieces,
+      COUNT(DISTINCT CASE WHEN g.status = 'disponible' THEN g.id END) as available_pieces,
+      COALESCE(ROUND(SUM(CASE WHEN s.workflow_status IN ('para_despachar', 'entregada') THEN si.unit_price ELSE 0 END), 2), 0) as recovered_revenue,
+      COALESCE(ROUND(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN si.unit_price ELSE 0 END), 2), 0) as reserved_revenue,
       COALESCE(ROUND(SUM(CASE WHEN g.status = 'disponible' THEN g.sale_price ELSE 0 END), 2), 0) as remaining_potential_revenue
     FROM bales b
     LEFT JOIN garments g ON b.id = g.bale_id
     LEFT JOIN sale_items si ON g.id = si.garment_id
+    LEFT JOIN sales s ON si.sale_id = s.id
     GROUP BY b.id
     ORDER BY b.id DESC
   `).all().map(b => {
     const recovered = Number(b.recovered_revenue || 0);
+    const reserved = Number(b.reserved_revenue || 0);
     const invested = Number(b.invested_cost || 0);
     const balance = Number((recovered - invested).toFixed(2));
     const roiPercentage = invested > 0 ? ((recovered - invested) / invested) * 100 : 0;
@@ -175,6 +239,7 @@ function getDashboardMetrics() {
       ...b,
       invested_cost: invested,
       recovered_revenue: recovered,
+      reserved_revenue: reserved,
       balance,
       roiPercentage: Number(roiPercentage.toFixed(1)),
       rawProgress,
@@ -230,7 +295,11 @@ function getDashboardMetrics() {
       pendingReceivables: Number(salesSummary.pending_receivables.toFixed(2)),
       costOfSold: Number(costOfSold.toFixed(2)),
       totalBalesInvested: Number(balesCostSummary.total_bales_invested.toFixed(2)),
-      realNetProfit: Number((totalRevenue - balesCostSummary.total_bales_invested).toFixed(2)),
+      realNetProfit: Number((salesSummary.total_collected - balesCostSummary.total_bales_invested).toFixed(2)),
+      reservedSalesCount: salesSummary.reserved_sales_count || 0,
+      toShipSalesCount: salesSummary.to_ship_sales_count || 0,
+      deliveredSalesCount: salesSummary.delivered_sales_count || 0,
+      cancelledSalesCount: salesSummary.cancelled_sales_count || 0,
       operatingExpenses: Number(operatingExpenses.toFixed(2)),
       netProfitOnSold: Number(netProfitOnSold.toFixed(2)),
       grossProfitMargin: Number(grossProfitMargin.toFixed(1)),
@@ -508,9 +577,13 @@ function getAllCustomers() {
   return db.prepare(`
     SELECT 
       c.*,
-      COUNT(s.id) as sales_count,
-      COALESCE(SUM(s.total_amount), 0) as total_spent,
-      COALESCE(SUM(CASE WHEN s.payment_status = 'pendiente' OR s.payment_status = 'seña_anticipo' THEN (s.total_amount - s.amount_paid) ELSE 0 END), 0) as debt_amount
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') <> 'baja' THEN 1 ELSE 0 END), 0) as sales_count,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN 1 ELSE 0 END), 0) as pending_count,
+      COALESCE(SUM(CASE WHEN s.workflow_status = 'para_despachar' THEN 1 ELSE 0 END), 0) as to_ship_count,
+      COALESCE(SUM(CASE WHEN s.workflow_status = 'entregada' THEN 1 ELSE 0 END), 0) as delivered_count,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') <> 'baja' THEN s.total_amount ELSE 0 END), 0) as total_spent,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' THEN MAX(0, s.total_amount - s.amount_paid) ELSE 0 END), 0) as pending_amount,
+      COALESCE(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' THEN MAX(0, s.total_amount - s.amount_paid) ELSE 0 END), 0) as debt_amount
     FROM customers c
     LEFT JOIN sales s ON c.id = s.customer_id
     GROUP BY c.id
@@ -518,36 +591,52 @@ function getAllCustomers() {
   `).all();
 }
 
-function createCustomer(data) {
+function createCustomer(data, actor = null) {
+  const nowIso = new Date().toISOString();
   const stmt = db.prepare(`
-    INSERT INTO customers (name, phone, email, instagram, city, address, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO customers (name, tiktok, phone, email, instagram, city, address, shipping_method, notes, updated_by_id, updated_by_name, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
-    data.name,
-    data.phone || '',
-    data.email || '',
-    data.instagram || '',
-    data.city || '',
-    data.address || '',
-    data.notes || ''
+    String(data.name || '').trim(),
+    String(data.tiktok || '').trim(),
+    String(data.phone || '').trim(),
+    String(data.email || '').trim(),
+    String(data.instagram || '').trim(),
+    String(data.city || '').trim(),
+    String(data.address || '').trim(),
+    String(data.shipping_method || '').trim(),
+    String(data.notes || '').trim(),
+    actor ? actor.id : null,
+    actor ? actor.display_name : null,
+    nowIso
   );
   return db.prepare('SELECT * FROM customers WHERE id = ?').get(result.lastInsertRowid);
 }
 
-function updateCustomer(id, data) {
+function updateCustomer(id, data = {}, actor = null) {
+  const existing = getCustomerById(id);
+  if (!existing) return null;
+  const nowIso = new Date().toISOString();
+
   db.prepare(`
     UPDATE customers
-    SET name = ?, phone = ?, email = ?, instagram = ?, city = ?, address = ?, notes = ?
+    SET name = ?, tiktok = ?, phone = ?, email = ?, instagram = ?, city = ?, address = ?, shipping_method = ?, notes = ?,
+        updated_by_id = ?, updated_by_name = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    data.name,
-    data.phone,
-    data.email,
-    data.instagram,
-    data.city,
-    data.address,
-    data.notes,
+    data.name !== undefined ? String(data.name || '').trim() : existing.name,
+    data.tiktok !== undefined ? String(data.tiktok || '').trim() : (existing.tiktok || ''),
+    data.phone !== undefined ? String(data.phone || '').trim() : (existing.phone || ''),
+    data.email !== undefined ? String(data.email || '').trim() : (existing.email || ''),
+    data.instagram !== undefined ? String(data.instagram || '').trim() : (existing.instagram || ''),
+    data.city !== undefined ? String(data.city || '').trim() : (existing.city || ''),
+    data.address !== undefined ? String(data.address || '').trim() : (existing.address || ''),
+    data.shipping_method !== undefined ? String(data.shipping_method || '').trim() : (existing.shipping_method || ''),
+    data.notes !== undefined ? String(data.notes || '').trim() : (existing.notes || ''),
+    actor ? actor.id : existing.updated_by_id,
+    actor ? actor.display_name : existing.updated_by_name,
+    nowIso,
     id
   );
   return db.prepare('SELECT * FROM customers WHERE id = ?').get(id);
@@ -562,23 +651,59 @@ function deleteCustomer(id) {
 }
 
 // ------------------------------------------------------------------------------
-// OPERACIONES: VENTAS (Sales) Y REGISTRO DE TRANSACCIÓN
+// OPERACIONES: VENTAS (TIKTOK LIVE) Y REGISTRO DE RESPONSABLES
 // ------------------------------------------------------------------------------
+function resolveOrCreateCustomerSqlite(buyerName, actor = null) {
+  const cleanBuyer = String(buyerName || '').trim();
+  if (!cleanBuyer) return null;
+
+  const bare = cleanBuyer.replace(/^@+/, '').toLowerCase();
+  const withAt = `@${bare}`;
+
+  const existingCust = db.prepare(`
+    SELECT id FROM customers
+    WHERE LOWER(name) = LOWER(?)
+       OR (tiktok IS NOT NULL AND tiktok <> '' AND (LOWER(tiktok) = LOWER(?) OR LOWER(tiktok) = ? OR LOWER(tiktok) = ?))
+       OR (instagram IS NOT NULL AND instagram <> '' AND (LOWER(instagram) = LOWER(?) OR LOWER(instagram) = ? OR LOWER(instagram) = ?))
+    LIMIT 1
+  `).get(cleanBuyer, cleanBuyer, bare, withAt, cleanBuyer, bare, withAt);
+
+  if (existingCust) return existingCust.id;
+
+  const isHandle = cleanBuyer.startsWith('@');
+  const newCustRes = db.prepare(`
+    INSERT INTO customers (name, tiktok, phone, email, instagram, city, address, shipping_method, notes, updated_by_id, updated_by_name, updated_at)
+    VALUES (?, ?, '', '', '', '', '', '', '', ?, ?, ?)
+  `).run(
+    cleanBuyer,
+    isHandle ? cleanBuyer : '',
+    actor ? actor.id : null,
+    actor ? actor.display_name : null,
+    new Date().toISOString()
+  );
+  return Number(newCustRes.lastInsertRowid);
+}
+
 function getAllSales() {
-  const sales = db.prepare(`
+  return db.prepare(`
     SELECT 
       s.*,
       c.name as customer_name,
+      c.tiktok as customer_tiktok,
       c.phone as customer_phone,
       c.instagram as customer_instagram,
+      c.city as customer_city,
+      c.address as customer_address,
+      c.shipping_method as customer_shipping_method,
       (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) as items_count,
       (SELECT COALESCE(SUM(si.profit), 0) FROM sale_items si WHERE si.sale_id = s.id) as total_profit,
-      (SELECT GROUP_CONCAT(g.name, ', ') FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id) as items_summary
+      (SELECT GROUP_CONCAT(g.name, ', ') FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id) as items_summary,
+      (SELECT g.bale_id FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_id,
+      (SELECT b.name FROM sale_items si JOIN garments g ON si.garment_id = g.id LEFT JOIN bales b ON g.bale_id = b.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_name
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     ORDER BY s.id DESC
   `).all();
-  return sales;
 }
 
 function getSaleById(id) {
@@ -586,11 +711,15 @@ function getSaleById(id) {
     SELECT 
       s.*,
       c.name as customer_name,
+      c.tiktok as customer_tiktok,
       c.phone as customer_phone,
       c.email as customer_email,
       c.instagram as customer_instagram,
       c.address as customer_address,
-      c.city as customer_city
+      c.city as customer_city,
+      c.shipping_method as customer_shipping_method,
+      (SELECT g.bale_id FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_id,
+      (SELECT b.name FROM sale_items si JOIN garments g ON si.garment_id = g.id LEFT JOIN bales b ON g.bale_id = b.id WHERE si.sale_id = s.id ORDER BY si.id ASC LIMIT 1) as bale_name
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     WHERE s.id = ?
@@ -606,17 +735,119 @@ function getSaleById(id) {
       g.category as garment_category,
       g.brand,
       g.size,
-      g.color
+      g.color,
+      g.bale_id,
+      g.barcode
     FROM sale_items si
     JOIN garments g ON si.garment_id = g.id
     WHERE si.sale_id = ?
+    ORDER BY si.id ASC
   `).all(id);
 
   return { ...sale, items };
 }
 
-// Registrar una nueva venta completa (soporta prendas del inventario e ítems de venta rápida)
-function createSale(data) {
+// Registrar una nueva venta (soporta TikTok Live en 1 paso y modo legacy por items)
+function createSale(data, actor = null) {
+  const isLiveSale = data.item_code !== undefined && (!Array.isArray(data.items) || data.items.length === 0);
+
+  if (isLiveSale) {
+    const cleanCode = String(data.item_code || '').trim().toUpperCase();
+    const price = Number(data.price);
+    const cleanBuyer = String(data.buyer_name || '').trim();
+    const cleanDesc = String(data.description || '').trim();
+    const baleId = data.bale_id ? parseInt(data.bale_id, 10) : null;
+    const paidNow = Boolean(data.paid_now || data.payment_status === 'pagado' || data.workflow_status === 'para_despachar');
+
+    if (!cleanCode) {
+      const err = new Error('Ingresá el código que dijiste en el vivo.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (Number.isNaN(price) || price < 0) {
+      const err = new Error('Ingresá un precio válido.');
+      err.statusCode = 400;
+      throw err;
+    }
+    if (!cleanBuyer && !data.customer_id) {
+      const err = new Error('Escribí el usuario o nombre de la clienta.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const safeCode = cleanCode.replace(/[^A-Z0-9_-]/g, '').slice(0, 20) || 'LIVE';
+    const shortTs = String(Date.now()).slice(-6);
+    const rand = Math.floor(Math.random() * 900 + 100);
+    const internalSku = `${safeCode}-${shortTs}-${rand}`;
+    const invoiceCode = data.invoice_code || `LV-${new Date().getFullYear()}-${shortTs}-${rand}`;
+    const nowIso = new Date().toISOString();
+    const garmentName = cleanDesc || `Prenda ${cleanCode}`;
+    const workflowStatus = paidNow ? 'para_despachar' : 'reservada';
+    const paymentStatus = paidNow ? 'pagado' : 'pendiente';
+    const garmentStatus = paidNow ? 'vendido' : 'reservado';
+
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      let resolvedCustomerId = data.customer_id ? parseInt(data.customer_id, 10) : null;
+      if (!resolvedCustomerId) {
+        resolvedCustomerId = resolveOrCreateCustomerSqlite(cleanBuyer, actor);
+      }
+
+      const gRes = db.prepare(`
+        INSERT INTO garments (bale_id, sku, name, category, brand, size, color, condition, cost_price, sale_price, status, barcode, notes)
+        VALUES (?, ?, ?, 'TikTok Live', 'Live', 'Único', '', 'Excelente', 0, ?, ?, ?, ?)
+      `).run(
+        Number.isInteger(baleId) && baleId > 0 ? baleId : null,
+        internalSku,
+        garmentName,
+        price,
+        garmentStatus,
+        cleanCode,
+        cleanDesc
+      );
+      const garmentId = Number(gRes.lastInsertRowid);
+
+      const sRes = db.prepare(`
+        INSERT INTO sales (
+          invoice_code, item_code, customer_id, sale_date, subtotal, discount, total_amount,
+          workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
+          created_by_id, created_by_name,
+          paid_by_id, paid_by_name, paid_at
+        )
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'Pendiente', ?, ?, ?, ?, ?, ?)
+      `).run(
+        invoiceCode,
+        cleanCode,
+        resolvedCustomerId,
+        nowIso,
+        price,
+        price,
+        workflowStatus,
+        paymentStatus,
+        paidNow ? price : 0,
+        paidNow ? (data.payment_method || 'Transferencia') : 'Pendiente',
+        cleanDesc,
+        actor ? actor.id : null,
+        actor ? actor.display_name : null,
+        paidNow && actor ? actor.id : null,
+        paidNow && actor ? actor.display_name : null,
+        paidNow ? nowIso : null
+      );
+      const saleId = Number(sRes.lastInsertRowid);
+
+      db.prepare(`
+        INSERT INTO sale_items (sale_id, garment_id, unit_price, unit_cost)
+        VALUES (?, ?, ?, 0)
+      `).run(saleId, garmentId, price);
+
+      db.exec('COMMIT');
+      return getSaleById(saleId);
+    } catch (err) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+      throw err;
+    }
+  }
+
   if (!Array.isArray(data.items) || data.items.length === 0) {
     const err = new Error('La venta debe incluir al menos una prenda o ítem rápido');
     err.statusCode = 400;
@@ -665,8 +896,10 @@ function createSale(data) {
     throw err;
   }
 
-  const invoiceCode = data.invoice_code || `VTA-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
-  const saleDate = data.sale_date || new Date().toISOString().replace('T', ' ').slice(0, 16);
+  const shortTs = String(Date.now()).slice(-6);
+  const rand = Math.floor(Math.random() * 900 + 100);
+  const invoiceCode = data.invoice_code || `VTA-${new Date().getFullYear()}-${shortTs}-${rand}`;
+  const saleDate = data.sale_date || new Date().toISOString();
 
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -705,10 +938,9 @@ function createSale(data) {
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vendido', ?, ?)
     `);
 
-    const tsSuffix = String(Date.now()).slice(-6);
     for (let idx = 0; idx < quickItems.length; idx++) {
       const q = quickItems[idx];
-      const sku = `RAP-${tsSuffix}-${idx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
+      const sku = `RAP-${shortTs}-${idx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
       const itemName = q.quantity > 1 ? `${q.name} (x${q.quantity})` : q.name;
       const itemSalePrice = Number((q.price * q.quantity).toFixed(2));
       const itemCostPrice = Number((q.cost_price * q.quantity).toFixed(2));
@@ -739,47 +971,48 @@ function createSale(data) {
     }
 
     let resolvedCustomerId = data.customer_id ? parseInt(data.customer_id, 10) : null;
-    const cleanBuyerName = String(data.buyer_name || '').trim();
-    if (!resolvedCustomerId && cleanBuyerName) {
-      const existingCust = db.prepare(`
-        SELECT id FROM customers
-        WHERE LOWER(name) = LOWER(?) OR (instagram IS NOT NULL AND instagram <> '' AND LOWER(instagram) = LOWER(?))
-        LIMIT 1
-      `).get(cleanBuyerName, cleanBuyerName);
-      if (existingCust) {
-        resolvedCustomerId = existingCust.id;
-      } else {
-        const igHandle = cleanBuyerName.startsWith('@') ? cleanBuyerName : '';
-        const newCustRes = db.prepare(`
-          INSERT INTO customers (name, phone, email, instagram, city, address, notes)
-          VALUES (?, '', '', ?, '', '', '')
-        `).run(cleanBuyerName, igHandle);
-        resolvedCustomerId = Number(newCustRes.lastInsertRowid);
-      }
+    if (!resolvedCustomerId && data.buyer_name) {
+      resolvedCustomerId = resolveOrCreateCustomerSqlite(data.buyer_name, actor);
     }
 
     const discount = Number(data.discount || 0);
     const totalAmount = Math.max(0, subtotal - discount);
     const paymentStatus = data.payment_status || 'pagado';
-    const amountPaid = paymentStatus === 'pagado' ? totalAmount : Number(data.amount_paid || 0);
+    const isPaid = paymentStatus === 'pagado';
+    const amountPaid = isPaid ? totalAmount : Number(data.amount_paid || 0);
+    const workflowStatus = data.workflow_status || (isPaid ? 'para_despachar' : 'reservada');
+    const itemCode = garments[0] ? (garments[0].barcode || garments[0].sku) : null;
+    const nowIso = new Date().toISOString();
 
     const insertSaleStmt = db.prepare(`
-      INSERT INTO sales (invoice_code, customer_id, sale_date, subtotal, discount, total_amount, payment_status, amount_paid, payment_method, delivery_status, notes)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO sales (
+        invoice_code, item_code, customer_id, sale_date, subtotal, discount, total_amount,
+        workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
+        created_by_id, created_by_name,
+        paid_by_id, paid_by_name, paid_at
+      )
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const saleResult = insertSaleStmt.run(
       invoiceCode,
+      itemCode,
       resolvedCustomerId,
       saleDate,
       subtotal,
       discount,
       totalAmount,
+      workflowStatus,
       paymentStatus,
       amountPaid,
       data.payment_method || 'Efectivo',
-      data.delivery_status || 'Entregado',
-      data.notes || ''
+      data.delivery_status || 'Pendiente',
+      data.notes || '',
+      actor ? actor.id : null,
+      actor ? actor.display_name : null,
+      isPaid && actor ? actor.id : null,
+      isPaid && actor ? actor.display_name : null,
+      isPaid ? nowIso : null
     );
 
     const saleId = Number(saleResult.lastInsertRowid);
@@ -811,13 +1044,233 @@ function createSale(data) {
   }
 }
 
+function updateSaleDetails(saleId, data = {}, actor = null) {
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+    if (!existing) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+      return null;
+    }
+
+    const nextCode = data.item_code !== undefined && String(data.item_code).trim() !== ''
+      ? String(data.item_code).trim().toUpperCase()
+      : existing.item_code;
+
+    const nextPrice = data.price !== undefined && data.price !== ''
+      ? Number(data.price)
+      : Number(existing.total_amount);
+
+    if (Number.isNaN(nextPrice) || nextPrice < 0) {
+      const err = new Error('Ingresá un precio válido.');
+      err.statusCode = 400;
+      throw err;
+    }
+
+    const nextDesc = data.description !== undefined
+      ? String(data.description || '').trim()
+      : (existing.notes || '');
+
+    let nextCustomerId = existing.customer_id;
+    if (data.buyer_name !== undefined && String(data.buyer_name || '').trim() !== '') {
+      nextCustomerId = resolveOrCreateCustomerSqlite(data.buyer_name, actor);
+    }
+
+    const isPaid = existing.workflow_status === 'para_despachar' || existing.workflow_status === 'entregada';
+    const nextAmountPaid = isPaid ? nextPrice : Number(existing.amount_paid || 0);
+
+    db.prepare(`
+      UPDATE sales
+      SET item_code = ?, customer_id = ?, subtotal = ?, total_amount = ?, amount_paid = ?, notes = ?
+      WHERE id = ?
+    `).run(nextCode, nextCustomerId, nextPrice, nextPrice, nextAmountPaid, nextDesc, saleId);
+
+    const firstItem = db.prepare('SELECT * FROM sale_items WHERE sale_id = ? ORDER BY id ASC LIMIT 1').get(saleId);
+    if (firstItem) {
+      db.prepare('UPDATE sale_items SET unit_price = ? WHERE id = ?').run(nextPrice, firstItem.id);
+      const nextName = nextDesc || `Prenda ${nextCode || ''}`.trim();
+      if (data.bale_id !== undefined) {
+        const baleVal = data.bale_id ? parseInt(data.bale_id, 10) : null;
+        db.prepare(`UPDATE garments SET name = ?, barcode = ?, sale_price = ?, bale_id = ? WHERE id = ?`).run(
+          nextName,
+          nextCode || '',
+          nextPrice,
+          Number.isInteger(baleVal) && baleVal > 0 ? baleVal : null,
+          firstItem.garment_id
+        );
+      } else {
+        db.prepare(`UPDATE garments SET name = ?, barcode = ?, sale_price = ? WHERE id = ?`).run(
+          nextName,
+          nextCode || '',
+          nextPrice,
+          firstItem.garment_id
+        );
+      }
+    }
+
+    db.exec('COMMIT');
+    return getSaleById(saleId);
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
+}
+
+function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
+  const allowed = ['reservada', 'para_despachar', 'entregada', 'baja'];
+  if (!allowed.includes(nextStatus)) {
+    const err = new Error('Estado inválido.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const existing = db.prepare('SELECT * FROM sales WHERE id = ?').get(saleId);
+    if (!existing) {
+      try { db.exec('ROLLBACK'); } catch (_) {}
+      return null;
+    }
+
+    const nowIso = new Date().toISOString();
+    const actorId = actor ? actor.id : null;
+    const actorName = actor ? actor.display_name : null;
+
+    if (nextStatus === 'para_despachar') {
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'para_despachar',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            paid_by_id = COALESCE(?, paid_by_id),
+            paid_by_name = COALESCE(?, paid_by_name),
+            paid_at = COALESCE(paid_at, ?)
+        WHERE id = ?
+      `).run(actorId, actorName, nowIso, saleId);
+      db.prepare(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ?)
+      `).run(saleId);
+    } else if (nextStatus === 'entregada') {
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'entregada',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            delivery_status = 'Enviado',
+            paid_by_id = COALESCE(paid_by_id, ?),
+            paid_by_name = COALESCE(paid_by_name, ?),
+            paid_at = COALESCE(paid_at, ?),
+            shipped_by_id = ?,
+            shipped_by_name = ?,
+            shipped_at = ?
+        WHERE id = ?
+      `).run(actorId, actorName, nowIso, actorId, actorName, nowIso, saleId);
+      db.prepare(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ?)
+      `).run(saleId);
+    } else if (nextStatus === 'baja') {
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'baja',
+            payment_status = 'baja',
+            amount_paid = 0,
+            cancelled_by_id = ?,
+            cancelled_by_name = ?,
+            cancelled_at = ?
+        WHERE id = ?
+      `).run(actorId, actorName, nowIso, saleId);
+      db.prepare(`
+        UPDATE garments SET status = 'descarte_merma'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ?)
+      `).run(saleId);
+    } else if (nextStatus === 'reservada') {
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'reservada',
+            payment_status = 'pendiente',
+            amount_paid = 0,
+            delivery_status = 'Pendiente'
+        WHERE id = ?
+      `).run(saleId);
+      db.prepare(`
+        UPDATE garments SET status = 'reservado'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ?)
+      `).run(saleId);
+    }
+
+    db.exec('COMMIT');
+    return getSaleById(saleId);
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
+}
+
+function shipSalesBatch(saleIds, actor = null) {
+  const cleanIds = Array.isArray(saleIds)
+    ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
+    : [];
+  if (cleanIds.length === 0) {
+    const err = new Error('No se indicaron prendas para despachar.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorId = actor ? actor.id : null;
+  const actorName = actor ? actor.display_name : null;
+  const placeholders = cleanIds.map(() => '?').join(',');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const targets = db.prepare(
+      `SELECT id, item_code, customer_id, total_amount FROM sales WHERE id IN (${placeholders}) AND workflow_status = 'para_despachar'`
+    ).all(...cleanIds);
+
+    if (targets.length > 0) {
+      const targetIds = targets.map(t => t.id);
+      const tPlaceholders = targetIds.map(() => '?').join(',');
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'entregada',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            delivery_status = 'Enviado',
+            shipped_by_id = ?,
+            shipped_by_name = ?,
+            shipped_at = ?
+        WHERE id IN (${tPlaceholders})
+      `).run(actorId, actorName, nowIso, ...targetIds);
+
+      db.prepare(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id IN (${tPlaceholders}))
+      `).run(...targetIds);
+    }
+
+    db.exec('COMMIT');
+    return targets;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
+}
+
 // Actualizar estado de pago de una venta existente
-function updateSalePayment(saleId, paymentStatus, amountPaid) {
+function updateSalePayment(saleId, paymentStatus, amountPaid, actor = null) {
+  if (paymentStatus === 'pagado') {
+    return updateSaleWorkflowStatus(saleId, 'para_despachar', actor);
+  }
+  if (paymentStatus === 'baja') {
+    return updateSaleWorkflowStatus(saleId, 'baja', actor);
+  }
   db.prepare(`
     UPDATE sales 
-    SET payment_status = ?, amount_paid = ? 
+    SET payment_status = ?, amount_paid = ?, workflow_status = 'reservada'
     WHERE id = ?
-  `).run(paymentStatus, Number(amountPaid), saleId);
+  `).run(paymentStatus, Number(amountPaid || 0), saleId);
   return getSaleById(saleId);
 }
 
@@ -1114,6 +1567,9 @@ module.exports = {
   getAllSales,
   getSaleById,
   createSale,
+  updateSaleDetails,
+  updateSaleWorkflowStatus,
+  shipSalesBatch,
   updateSalePayment,
   getAllExpenses,
   getExpenseById,

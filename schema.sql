@@ -50,34 +50,52 @@ CREATE TABLE IF NOT EXISTS garments (
 );
 
 -- 3. TABLA DE CLIENTES (Customers)
--- Registro de clientas, contacto, usuario de redes sociales (Instagram/WhatsApp) y dirección.
+-- Registro de clientas, contacto, usuario de redes sociales (TikTok/Instagram/WhatsApp) y dirección.
 CREATE TABLE IF NOT EXISTS customers (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     name TEXT NOT NULL,                              -- Nombre y apellido
+    tiktok TEXT DEFAULT '',                          -- Usuario de TikTok (Ej: '@mili_tiktok')
     phone TEXT,                                      -- WhatsApp de contacto
     email TEXT,                                      -- Correo electrónico
     instagram TEXT,                                  -- Usuario de Instagram (Ej: '@sofia_vintage')
     city TEXT,                                       -- Ciudad / Localidad
     address TEXT,                                    -- Dirección de envío o entrega
+    shipping_method TEXT DEFAULT '',                 -- 'Correo', 'Moto', 'Retira'
     notes TEXT,                                      -- Gustos, talles frecuentes, clienta frecuente
+    updated_by_id INTEGER,
+    updated_by_name TEXT,
+    updated_at TEXT,
     created_at TEXT DEFAULT (datetime('now', 'localtime'))
 );
 
 -- 4. TABLA DE VENTAS (Sales)
--- Cabecera de venta: información comercial, montos, estado del pago, método y entrega.
+-- Cabecera de venta: código del vivo, flujo de cobro/envío y responsables.
 CREATE TABLE IF NOT EXISTS sales (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     invoice_code TEXT NOT NULL UNIQUE,               -- Ej: 'VTA-2026-0001'
-    customer_id INTEGER,                             -- Cliente asociado (FK opcional para venta rápida)
-    sale_date TEXT NOT NULL,                         -- Fecha y hora (YYYY-MM-DD HH:MM)
+    item_code TEXT,                                  -- Código inventado en el vivo (Ej: 'V14', '105')
+    customer_id INTEGER,                             -- Cliente asociado (FK opcional)
+    sale_date TEXT NOT NULL,                         -- Fecha y hora (ISO o YYYY-MM-DD HH:MM)
     subtotal REAL NOT NULL DEFAULT 0.0,              -- Suma de prendas
     discount REAL NOT NULL DEFAULT 0.0,              -- Descuentos aplicados
     total_amount REAL NOT NULL DEFAULT 0.0,          -- Monto final neto de la venta
-    payment_status TEXT NOT NULL DEFAULT 'pagado',   -- 'pagado', 'pendiente', 'seña_anticipo'
+    workflow_status TEXT NOT NULL DEFAULT 'reservada', -- 'reservada', 'para_despachar', 'entregada', 'baja'
+    payment_status TEXT NOT NULL DEFAULT 'pendiente',  -- 'pagado', 'pendiente', 'seña_anticipo', 'baja'
     amount_paid REAL NOT NULL DEFAULT 0.0,           -- Monto efectivamente cobrado hasta la fecha
-    payment_method TEXT DEFAULT 'Efectivo',          -- 'Efectivo', 'Transferencia', 'Mercado Pago', 'Tarjeta', 'Dólares'
-    delivery_status TEXT DEFAULT 'Entregado',        -- 'Entregado', 'Retira Showroom', 'Envío Pendiente', 'Enviado'
-    notes TEXT,                                      -- Observaciones, número de seguimiento de envío
+    payment_method TEXT DEFAULT 'Transferencia',     -- 'Efectivo', 'Transferencia', 'Mercado Pago', etc.
+    delivery_status TEXT DEFAULT 'Pendiente',        -- 'Pendiente', 'Enviado', 'Entregado'
+    notes TEXT,                                      -- Observaciones
+    created_by_id INTEGER,
+    created_by_name TEXT,
+    paid_by_id INTEGER,
+    paid_by_name TEXT,
+    paid_at TEXT,
+    shipped_by_id INTEGER,
+    shipped_by_name TEXT,
+    shipped_at TEXT,
+    cancelled_by_id INTEGER,
+    cancelled_by_name TEXT,
+    cancelled_at TEXT,
     created_at TEXT DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
 );

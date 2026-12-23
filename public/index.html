@@ -25,18 +25,18 @@
 
       <form id="form-setup" class="auth-form" style="display:none;" onsubmit="App.handleSetup(event)">
         <div class="auth-welcome-badge">✨ Primera vez</div>
-        <p class="auth-help-text">Creá tu usuario principal para empezar a anotar fardos, ropa y ventas.</p>
+        <p class="auth-help-text">Creá la cuenta administradora principal (por ejemplo, Yanet). Después podés sumar a las otras chicas del equipo.</p>
 
         <div id="setup-error" class="auth-error-banner" style="display:none;"></div>
 
         <div class="form-group">
           <label class="form-label" for="setup-display-name">Tu nombre *</label>
-          <input type="text" id="setup-display-name" class="form-control" required minlength="2" placeholder="Ej: Mili López" autocomplete="name">
+          <input type="text" id="setup-display-name" class="form-control" required minlength="2" placeholder="Ej: Yanet" autocomplete="name">
         </div>
 
         <div class="form-group">
           <label class="form-label" for="setup-username">Usuario *</label>
-          <input type="text" id="setup-username" class="form-control" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9._-]{3,30}" placeholder="Ej: admin" autocomplete="username">
+          <input type="text" id="setup-username" class="form-control" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9._-]{3,30}" placeholder="Ej: yanet" autocomplete="username">
           <small class="form-hint">Sin espacios (letras, números, punto o guión).</small>
         </div>
 
@@ -66,7 +66,7 @@
 
         <div class="form-group">
           <label class="form-label" for="login-username">Usuario</label>
-          <input type="text" id="login-username" class="form-control" required placeholder="Ej: admin o cami" autocomplete="username">
+          <input type="text" id="login-username" class="form-control" required placeholder="Ej: yanet, cami o sofi" autocomplete="username">
         </div>
 
         <div class="form-group">
@@ -84,30 +84,30 @@
     </div>
   </div>
 
-  <!-- BARRA SUPERIOR MINIMALISTA -->
+  <!-- BARRA SUPERIOR LIMPIA -->
   <header class="app-header">
     <div class="header-container">
-      <div class="brand-wrapper" onclick="App.switchTab('inicio')" style="cursor:pointer;">
+      <div class="brand-wrapper" onclick="App.switchTab('anotar')" style="cursor:pointer;">
         <div class="brand-logo-icon">🌸</div>
         <div class="brand-text">
           <h1>CUÑADAS <span>CHIC</span></h1>
         </div>
       </div>
 
-      <!-- EXACTAMENTE 3 pestañas principales (Escritorio) -->
+      <!-- 4 pestañas claras (Escritorio) -->
       <nav class="nav-tabs" aria-label="Navegación principal">
-        <button class="nav-tab-btn active" data-tab="inicio">🏠 Inicio</button>
-        <button class="nav-tab-btn" data-tab="ropa">👗 Mi Ropa</button>
-        <button class="nav-tab-btn" data-tab="ventas">
-          🧾 Ventas
-          <span class="nav-pending-dot" id="desktop-badge-pending-count" style="display:none;">0</span>
+        <button type="button" class="nav-tab-btn active" data-tab="anotar">🎙️ Anotar (Vivo)</button>
+        <button type="button" class="nav-tab-btn" data-tab="operaciones">
+          📦 Cobros y Envíos
+          <span class="nav-pending-dot" id="desktop-badge-ops-count" style="display:none;">0</span>
         </button>
+        <button type="button" class="nav-tab-btn" data-tab="clientas">👥 Clientas</button>
+        <button type="button" class="nav-tab-btn admin-only" data-tab="control" style="display:none;">📊 Control</button>
       </nav>
 
       <div class="header-actions">
         <div id="header-user-menu" class="header-user-menu" style="display:none;">
           <span class="user-pill" id="header-user-name" title="Usuario conectado"></span>
-          <button type="button" class="btn btn-sm btn-ghost btn-icon-subtle admin-only" style="display:none;" onclick="App.switchTab('activity')" title="Equipo y actividad" aria-label="Equipo y actividad">⚙️</button>
           <button type="button" class="btn btn-sm btn-ghost btn-logout" onclick="App.logout()" title="Cerrar sesión">
             🔒 <span class="btn-text-full">Salir</span>
           </button>
@@ -120,260 +120,234 @@
   <main class="main-content main-content-simple">
 
     <!-- ====================================================================
-         1. INICIO (RESUMEN SIMPLE)
+         1. ANOTAR (VIVO) — CARGA EN 1 PASO SIN CATÁLOGO PREVIO
          ==================================================================== -->
-    <section id="view-inicio" class="view-section active">
+    <section id="view-anotar" class="view-section active">
       <div class="simple-page-header">
         <div>
-          <h2 id="inicio-greeting">¡Hola! 👋</h2>
-          <p>Así venís con tus fardos y ventas</p>
+          <h2>🎙️ Anotar Venta</h2>
+          <p id="anotar-subtitle">Anotá cada prenda en segundos mientras hacés el vivo. No hace falta cargarla antes.</p>
         </div>
       </div>
 
-      <!-- 3 TARJETAS KPI GRANDES Y DIRECTAS -->
+      <div class="live-entry-card">
+        <form id="form-live-sale" onsubmit="App.submitLiveSale(event)">
+          <div class="live-row-2">
+            <div class="form-group">
+              <label class="form-label" for="live-code">Código inventado *</label>
+              <input type="text" id="live-code" class="form-control form-control-lg code-input-lg" required placeholder="Ej: V14 o 105" autocomplete="off">
+              <small class="field-guide">El código que dijiste en el vivo.</small>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="live-price">Precio ($) *</label>
+              <input type="number" id="live-price" class="form-control form-control-lg price-highlight-input" required min="0" step="0.5" placeholder="Ej: 18000" inputmode="decimal">
+              <small class="field-guide">¿A cuánto la vendiste?</small>
+            </div>
+          </div>
+
+          <div class="form-group" style="margin-top:0.9rem;">
+            <label class="form-label" for="live-buyer">Clienta *</label>
+            <input type="text" id="live-buyer" class="form-control form-control-lg" required list="buyers-datalist" placeholder="Ej: @mili_tiktok o María" autocomplete="off">
+            <datalist id="buyers-datalist"></datalist>
+            <small class="field-guide">Escribí su usuario o nombre. Si ya compró, elegila de la lista.</small>
+          </div>
+
+          <div class="live-row-2" style="margin-top:0.9rem;">
+            <div class="form-group">
+              <label class="form-label" for="live-desc">Descripción corta (opcional)</label>
+              <input type="text" id="live-desc" class="form-control form-control-lg" placeholder="Ej: Vestido negro brilloso" autocomplete="off">
+              <small class="field-guide">Solo si ayuda a reconocerla al armar el paquete.</small>
+            </div>
+
+            <div class="form-group">
+              <label class="form-label" for="live-bale">Fardo (opcional)</label>
+              <select id="live-bale" class="form-control form-control-lg">
+                <option value="">Sin fardo</option>
+              </select>
+              <small class="field-guide">Para ver cuánto van recuperando de ese fardo.</small>
+            </div>
+          </div>
+
+          <label class="live-paid-toggle">
+            <input type="checkbox" id="live-paid-now">
+            <span>
+              <strong>Ya pagó en el acto</strong>
+              <small>Dejalo sin marcar para guardarla como "Falta Pagar".</small>
+            </span>
+          </label>
+
+          <button type="submit" id="btn-live-submit" class="btn btn-primary-pink btn-live-giant">
+            ✨ Anotar Venta
+          </button>
+        </form>
+      </div>
+
+      <!-- Últimas ventas recién anotadas hoy -->
+      <div class="live-today-section">
+        <div class="live-today-header">
+          <div>
+            <h3>🕒 Recién anotadas hoy</h3>
+            <p>Si te equivocaste en un código o precio, corregilo rápido acá.</p>
+          </div>
+          <span class="badge badge-pink" id="live-today-count">0 hoy</span>
+        </div>
+        <div id="live-today-list" class="live-today-list"></div>
+      </div>
+    </section>
+
+    <!-- ====================================================================
+         2. COBROS Y ENVÍOS (TABLERO POST-VIVO)
+         ==================================================================== -->
+    <section id="view-operaciones" class="view-section">
+      <div class="simple-page-header">
+        <div>
+          <h2>📦 Cobros y Envíos</h2>
+          <p>Seguí cada venta después del vivo hasta que sale el paquete.</p>
+        </div>
+      </div>
+
+      <!-- 3 pestañas de estado con contadores -->
+      <div class="ops-filter-tabs" role="tablist" aria-label="Estados de cobro y envío">
+        <button type="button" class="ops-filter-btn active" data-ops-tab="reservada" onclick="App.selectOpsTab('reservada')">
+          ⏳ Falta Pagar <span id="ops-count-reservada">0</span>
+        </button>
+        <button type="button" class="ops-filter-btn" data-ops-tab="para_despachar" onclick="App.selectOpsTab('para_despachar')">
+          📦 Para Despachar <span id="ops-count-despachar">0</span>
+        </button>
+        <button type="button" class="ops-filter-btn" data-ops-tab="entregada" onclick="App.selectOpsTab('entregada')">
+          ✅ Entregados <span id="ops-count-entregada">0</span>
+        </button>
+      </div>
+
+      <p id="ops-guide-text" class="ops-guide-text">Clientas que reservaron y todavía no transfirieron.</p>
+
+      <div class="search-input-wrapper ropa-search-wrap" style="margin-bottom:1rem;">
+        <span class="search-icon">🔍</span>
+        <input type="text" id="ops-search" placeholder="Buscar por clienta, @tiktok o código (ej: V14)..." oninput="App.onOpsSearch(this.value)">
+      </div>
+
+      <div id="ops-list" class="sales-cards-list"></div>
+    </section>
+
+    <!-- ====================================================================
+         3. CLIENTAS (DIRECTORIO POST-VIVO)
+         ==================================================================== -->
+    <section id="view-clientas" class="view-section">
+      <div class="simple-page-header ropa-header">
+        <div>
+          <h2>👥 Clientas</h2>
+          <p>Completá los datos que te pasan por WhatsApp para armar y mandar los paquetes.</p>
+        </div>
+        <button type="button" class="btn btn-primary-pink btn-new-main" onclick="App.openNewCustomerModal()">
+          + Nueva
+        </button>
+      </div>
+
+      <div class="search-input-wrapper ropa-search-wrap" style="margin-bottom:1rem;">
+        <span class="search-icon">🔍</span>
+        <input type="text" id="clientas-search" placeholder="Buscar por nombre, @tiktok, teléfono o localidad..." oninput="App.onClientasSearch(this.value)">
+      </div>
+
+      <div id="clientas-list" class="clientas-cards-grid"></div>
+    </section>
+
+    <!-- ====================================================================
+         4. CONTROL (SOLO PARA YANET / ADMINISTRADORAS)
+         ==================================================================== -->
+    <section id="view-control" class="view-section">
+      <div class="simple-page-header">
+        <div>
+          <h2>📊 Control</h2>
+          <p>Resumen de plata, fardos y quién hizo cada movimiento en el equipo.</p>
+        </div>
+      </div>
+
+      <!-- Resumen de plata -->
       <div class="inicio-kpi-grid">
         <div class="inicio-kpi-card inicio-kpi-invested">
           <div class="inicio-kpi-top">
             <span class="inicio-kpi-label">Invertido en fardos</span>
             <span class="inicio-kpi-icon">📦</span>
           </div>
-          <div class="inicio-kpi-value" id="kpi-invested">$0</div>
-          <div class="inicio-kpi-sub" id="kpi-invested-sub">Todavía no anotaste fardos</div>
+          <div class="inicio-kpi-value" id="ctrl-kpi-invested">$0</div>
+          <div class="inicio-kpi-sub" id="ctrl-kpi-invested-sub">Sin fardos cargados</div>
+        </div>
+
+        <div class="inicio-kpi-card inicio-kpi-profit">
+          <div class="inicio-kpi-top">
+            <span class="inicio-kpi-label">Total cobrado</span>
+            <span class="inicio-kpi-icon">✅</span>
+          </div>
+          <div class="inicio-kpi-value" id="ctrl-kpi-collected">$0</div>
+          <div class="inicio-kpi-sub" id="ctrl-kpi-collected-sub">Plata ya ingresada</div>
         </div>
 
         <div class="inicio-kpi-card inicio-kpi-sold">
           <div class="inicio-kpi-top">
-            <span class="inicio-kpi-label">Total vendido</span>
-            <span class="inicio-kpi-icon">🛍️</span>
+            <span class="inicio-kpi-label">Pendiente de cobro</span>
+            <span class="inicio-kpi-icon">⏳</span>
           </div>
-          <div class="inicio-kpi-value" id="kpi-sold">$0</div>
-          <div class="inicio-kpi-sub" id="kpi-sold-sub">0 ventas registradas</div>
-        </div>
-
-        <div class="inicio-kpi-card inicio-kpi-profit" id="kpi-profit-card">
-          <div class="inicio-kpi-top">
-            <span class="inicio-kpi-label">Ganancia limpia</span>
-            <span class="inicio-kpi-icon">✨</span>
-          </div>
-          <div class="inicio-kpi-value" id="kpi-profit">$0</div>
-          <div class="inicio-kpi-sub" id="kpi-profit-sub">Total vendido menos lo invertido</div>
+          <div class="inicio-kpi-value" id="ctrl-kpi-pending">$0</div>
+          <div class="inicio-kpi-sub" id="ctrl-kpi-pending-sub">En reservas activas</div>
         </div>
       </div>
 
-      <!-- PROGRESO POR FARDO -->
-      <div class="bale-progress-section">
-        <div class="bale-progress-header">
-          <h3>📊 Progreso de tus fardos</h3>
-          <button type="button" class="btn btn-sm btn-outline-pink" onclick="App.switchTab('ropa')">Ver Mi Ropa →</button>
-        </div>
-        <div id="inicio-bales-progress" class="bale-progress-list">
-          <!-- Se completa automáticamente -->
-        </div>
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         2. MI ROPA (FARDOS + STOCK UNIFICADOS)
-         ==================================================================== -->
-    <section id="view-ropa" class="view-section">
-      <div class="simple-page-header ropa-header">
-        <div>
-          <h2>👗 Mi Ropa</h2>
-          <p>Buscá, cargá o marcá una prenda como vendida en 2 clics</p>
-        </div>
-        <button type="button" class="btn btn-primary-pink btn-new-main" onclick="App.openNewChoiceModal()">
-          + Nuevo
+      <!-- Sub-pestañas de Control -->
+      <div class="control-subtabs" role="tablist">
+        <button type="button" class="control-subtab-btn active" data-ctrl-tab="actividad" onclick="App.switchControlTab('actividad')">
+          👀 ¿Quién hizo qué?
+        </button>
+        <button type="button" class="control-subtab-btn" data-ctrl-tab="fardos" onclick="App.switchControlTab('fardos')">
+          📦 Fardos
+        </button>
+        <button type="button" class="control-subtab-btn" data-ctrl-tab="equipo" onclick="App.switchControlTab('equipo')">
+          👩‍💼 Equipo
         </button>
       </div>
 
-      <!-- Filtros simples -->
-      <div class="ropa-filters-card">
-        <div class="search-input-wrapper ropa-search-wrap">
-          <span class="search-icon">🔍</span>
-          <input type="text" id="ropa-search" placeholder="Buscar por nombre o código..." oninput="App.onRopaSearch(this.value)">
-        </div>
+      <!-- Panel: ¿Quién hizo qué? -->
+      <div id="ctrl-panel-actividad">
+        <p class="ops-guide-text" style="margin-bottom:0.7rem;">Tocá el nombre de una persona para ver todo lo que anotó, cobró, editó o despachó.</p>
+        <div id="ctrl-team-chips" class="bale-chips-row" style="margin-bottom:0.85rem;"></div>
 
-        <!-- Chips horizontales por fardo -->
-        <div id="ropa-bale-chips" class="bale-chips-row" role="tablist" aria-label="Filtrar por fardo">
-          <!-- Se completan automáticamente -->
-        </div>
-
-        <!-- Toggle de estado: Disponibles / Vendidas -->
-        <div class="status-toggle-group" role="tablist" aria-label="Estado de las prendas">
-          <button type="button" class="status-toggle-btn active" id="btn-status-disponible" onclick="App.selectStatusFilter('disponible')">
-            Disponibles <span id="count-disponible">0</span>
-          </button>
-          <button type="button" class="status-toggle-btn" id="btn-status-vendido" onclick="App.selectStatusFilter('vendido')">
-            Vendidas <span id="count-vendido">0</span>
-          </button>
-        </div>
-      </div>
-
-      <!-- Banner contextual cuando se filtra por un fardo específico -->
-      <div id="selected-bale-banner" class="selected-bale-banner" style="display:none;"></div>
-
-      <!-- Lista/grilla mobile-first de prendas -->
-      <div id="ropa-garments-list" class="garment-cards-grid">
-        <!-- Se completa automáticamente -->
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         3. VENTAS (HISTORIAL + CLIENTAS)
-         ==================================================================== -->
-    <section id="view-ventas" class="view-section">
-      <div class="simple-page-header">
-        <div>
-          <h2>🧾 Ventas</h2>
-          <p>Todo lo que vendiste y quién te quedó debiendo</p>
-        </div>
-      </div>
-
-      <!-- Banner de deuda pendiente (solo si hay ventas sin cobrar) -->
-      <div id="ventas-pending-banner" class="pending-debt-banner" style="display:none;"></div>
-
-      <!-- 3 pestañas de filtro rápido -->
-      <div class="sales-filter-tabs" role="tablist" aria-label="Filtrar ventas">
-        <button type="button" class="sales-filter-btn active" data-sales-filter="all" onclick="App.selectSalesFilter('all')">
-          Todas <span id="sales-count-all">0</span>
-        </button>
-        <button type="button" class="sales-filter-btn" data-sales-filter="pending" onclick="App.selectSalesFilter('pending')">
-          Falta pagar <span id="sales-count-pending">0</span>
-        </button>
-        <button type="button" class="sales-filter-btn" data-sales-filter="paid" onclick="App.selectSalesFilter('paid')">
-          Pagadas <span id="sales-count-paid">0</span>
-        </button>
-      </div>
-
-      <!-- Tarjetas de ventas (más reciente arriba) -->
-      <div id="ventas-list" class="sales-cards-list">
-        <!-- Se completa automáticamente -->
-      </div>
-    </section>
-
-    <!-- ====================================================================
-         VISTA OCULTA ADMIN: ACTIVIDAD Y EQUIPO (ACCESO POR ⚙️ O #actividad)
-         ==================================================================== -->
-    <section id="view-activity" class="view-section">
-      <div class="section-header">
-        <div class="section-title">
-          <h2>⚙️ Equipo y Actividad</h2>
-          <p>Revisá quién hizo cada movimiento y administrá los usuarios que pueden ingresar</p>
-        </div>
-        <div style="display:flex; gap:0.55rem; flex-wrap:wrap;">
-          <button type="button" class="btn btn-sm btn-ghost" onclick="App.switchTab('inicio')">← Volver a Inicio</button>
-          <button type="button" class="btn btn-sm btn-primary-pink" onclick="App.openNewUserModal()">+ Nuevo Usuario</button>
-        </div>
-      </div>
-
-      <div class="kpi-grid">
-        <div class="kpi-card kpi-pink">
-          <div class="kpi-header">
-            <span class="kpi-title">Movimientos Totales</span>
-            <div class="kpi-icon-badge">📜</div>
-          </div>
-          <div class="kpi-value" id="act-kpi-total">0</div>
-          <div class="kpi-subtitle">Historial registrado</div>
-        </div>
-
-        <div class="kpi-card kpi-gold">
-          <div class="kpi-header">
-            <span class="kpi-title">Movimientos Hoy</span>
-            <div class="kpi-icon-badge">🕒</div>
-          </div>
-          <div class="kpi-value" id="act-kpi-today">0</div>
-          <div class="kpi-subtitle">En el día de hoy (AR)</div>
-        </div>
-
-        <div class="kpi-card kpi-green">
-          <div class="kpi-header">
-            <span class="kpi-title">Usuarios Activos</span>
-            <div class="kpi-icon-badge">👩‍💼</div>
-          </div>
-          <div class="kpi-value" id="act-kpi-users">0</div>
-          <div class="kpi-subtitle">Con acceso al sistema</div>
-        </div>
-
-        <div class="kpi-card kpi-purple">
-          <div class="kpi-header">
-            <span class="kpi-title">Más Activa</span>
-            <div class="kpi-icon-badge">👑</div>
-          </div>
-          <div class="kpi-value" id="act-kpi-top" style="font-size:1.35rem;">-</div>
-          <div class="kpi-subtitle" id="act-kpi-top-sub">Sin movimientos aún</div>
-        </div>
-      </div>
-
-      <div class="activity-subtabs" role="tablist">
-        <button type="button" class="activity-subtab-btn active" data-subtab="logs" onclick="App.switchActivitySubtab('logs')">
-          📜 Quién hizo qué
-        </button>
-        <button type="button" class="activity-subtab-btn" data-subtab="users" onclick="App.switchActivitySubtab('users')">
-          👩‍💼 Usuarios
-        </button>
-      </div>
-
-      <div id="activity-panel-logs" class="table-card">
-        <div class="table-toolbar activity-toolbar">
-          <div class="search-input-wrapper">
-            <span class="search-icon">🔍</span>
-            <input type="text" id="act-filter-search" placeholder="Buscar por nombre, prenda o acción..." oninput="App.loadActivityLogs()">
-          </div>
-          <div class="filter-group activity-filters">
-            <select id="act-filter-user" class="select-filter" onchange="App.loadActivityLogs()">
-              <option value="">Todos los usuarios</option>
-            </select>
-            <select id="act-filter-entity" class="select-filter" onchange="App.loadActivityLogs()">
-              <option value="">Todos los módulos</option>
-              <option value="venta">Ventas</option>
-              <option value="prenda">Prendas</option>
-              <option value="fardo">Fardos</option>
-              <option value="clienta">Clientas</option>
-              <option value="usuario">Usuarios</option>
-              <option value="sesion">Sesiones</option>
-            </select>
+        <div class="table-card">
+          <div class="table-toolbar activity-toolbar">
+            <div class="search-input-wrapper">
+              <span class="search-icon">🔍</span>
+              <input type="text" id="act-filter-search" placeholder="Buscar por código, clienta o acción..." oninput="App.loadActivityLogs()">
+            </div>
             <select id="act-filter-action" class="select-filter" onchange="App.loadActivityLogs()">
               <option value="">Todas las acciones</option>
-              <option value="crear">Crear</option>
-              <option value="editar">Editar</option>
-              <option value="eliminar">Borrar</option>
-              <option value="cobrar">Venta</option>
-              <option value="actualizar_pago">Pago</option>
-              <option value="login">Ingreso</option>
-              <option value="logout">Salida</option>
+              <option value="anotar_venta">Anotó venta</option>
+              <option value="cobrar">Marcó pago</option>
+              <option value="despachar">Despachó</option>
+              <option value="baja">Dio de baja</option>
+              <option value="editar">Editó / Corrigió</option>
+              <option value="crear">Creó</option>
+              <option value="login">Ingresó</option>
             </select>
           </div>
+          <div id="ctrl-activity-list" class="activity-feed-list"></div>
         </div>
-
-        <table class="chic-table">
-          <thead>
-            <tr>
-              <th>Fecha y Hora</th>
-              <th>Usuario</th>
-              <th>Acción</th>
-              <th>Módulo</th>
-              <th>Detalle del Movimiento</th>
-            </tr>
-          </thead>
-          <tbody id="activity-tbody"></tbody>
-        </table>
       </div>
 
-      <div id="activity-panel-users" class="table-card" style="display:none;">
-        <table class="chic-table">
-          <thead>
-            <tr>
-              <th>Persona</th>
-              <th>Usuario</th>
-              <th>Rol</th>
-              <th>Estado</th>
-              <th>Movimientos</th>
-              <th>Último Ingreso</th>
-              <th style="text-align:right;">Opciones</th>
-            </tr>
-          </thead>
-          <tbody id="users-tbody"></tbody>
-        </table>
+      <!-- Panel: Fardos -->
+      <div id="ctrl-panel-fardos" style="display:none;">
+        <div class="ctrl-panel-top">
+          <p class="ops-guide-text" style="margin:0;">Anotá cuánto te costó cada fardo para ver el progreso de recupero.</p>
+          <button type="button" class="btn btn-sm btn-gold" onclick="App.openNewBaleModal()">+ Anotar Fardo</button>
+        </div>
+        <div id="ctrl-bales-list" class="bale-progress-list"></div>
+      </div>
+
+      <!-- Panel: Equipo -->
+      <div id="ctrl-panel-equipo" style="display:none;">
+        <div class="ctrl-panel-top">
+          <p class="ops-guide-text" style="margin:0;">Administrá las cuentas de las personas que trabajan en Cuñadas Chic.</p>
+          <button type="button" class="btn btn-sm btn-primary-pink" onclick="App.openNewUserModal()">+ Nueva Integrante</button>
+        </div>
+        <div id="ctrl-users-list" class="sales-cards-list"></div>
       </div>
     </section>
 
@@ -383,35 +357,114 @@
        MODALES SIMPLES (MOBILE-FIRST)
        ==================================================================== -->
 
-  <!-- MODAL: SELECTOR "+ NUEVO" -->
-  <div id="modal-new-choice" class="modal-overlay">
+  <!-- MODAL: CORREGIR VENTA -->
+  <div id="modal-edit-sale" class="modal-overlay">
     <div class="modal-card modal-compact">
       <div class="modal-header">
-        <h3>✨ ¿Qué querés cargar?</h3>
+        <h3>✏️ Corregir Venta</h3>
         <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
       </div>
-      <div class="modal-body">
-        <div class="new-choice-grid">
-          <button type="button" class="new-choice-btn choice-bale" onclick="App.chooseNewBale()">
-            <span class="choice-icon">📦</span>
-            <span class="choice-title">Anotar un Fardo nuevo</span>
-            <span class="choice-desc">Nombre, fecha y costo total</span>
-          </button>
-          <button type="button" class="new-choice-btn choice-garment" onclick="App.chooseNewGarment()">
-            <span class="choice-icon">👗</span>
-            <span class="choice-title">Agregar una Prenda</span>
-            <span class="choice-desc">Nombre, precio y a qué fardo pertenece</span>
-          </button>
+      <form id="form-edit-sale" onsubmit="App.saveSaleEdit(event)">
+        <input type="hidden" id="edit-sale-id">
+        <div class="modal-body">
+          <div class="simple-form-stack">
+            <div class="live-row-2">
+              <div class="form-group">
+                <label class="form-label" for="edit-sale-code">Código *</label>
+                <input type="text" id="edit-sale-code" class="form-control form-control-lg" required>
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="edit-sale-price">Precio ($) *</label>
+                <input type="number" id="edit-sale-price" class="form-control form-control-lg" required min="0" step="0.5">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-sale-buyer">Clienta *</label>
+              <input type="text" id="edit-sale-buyer" class="form-control form-control-lg" required list="buyers-datalist">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-sale-desc">Descripción corta (opcional)</label>
+              <input type="text" id="edit-sale-desc" class="form-control form-control-lg" placeholder="Ej: Vestido negro brilloso">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-sale-bale">Fardo (opcional)</label>
+              <select id="edit-sale-bale" class="form-control form-control-lg">
+                <option value="">Sin fardo</option>
+              </select>
+            </div>
+          </div>
         </div>
-      </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
+          <button type="submit" class="btn btn-primary-pink">Guardar cambios</button>
+        </div>
+      </form>
     </div>
   </div>
 
-  <!-- MODAL: FARDO (3 CAMPOS ESENCIALES) -->
+  <!-- MODAL: COMPLETAR / EDITAR CLIENTA -->
+  <div id="modal-customer" class="modal-overlay">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <h3 id="customer-modal-title">👥 Datos de la Clienta</h3>
+        <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
+      </div>
+      <form id="form-customer" onsubmit="App.saveCustomer(event)">
+        <input type="hidden" id="customer-id">
+        <div class="modal-body">
+          <div class="simple-form-stack">
+            <div class="form-group">
+              <label class="form-label" for="customer-name">Nombre real *</label>
+              <input type="text" id="customer-name" class="form-control form-control-lg" required placeholder="Ej: María Pérez">
+              <small class="field-guide">Para la etiqueta del envío.</small>
+            </div>
+            <div class="live-row-2">
+              <div class="form-group">
+                <label class="form-label" for="customer-tiktok">Usuario TikTok</label>
+                <input type="text" id="customer-tiktok" class="form-control form-control-lg" placeholder="Ej: @maria_p">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="customer-phone">WhatsApp</label>
+                <input type="text" id="customer-phone" class="form-control form-control-lg" placeholder="Ej: 11 4521-8890">
+              </div>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="customer-shipping-method">Método de envío</label>
+              <select id="customer-shipping-method" class="form-control form-control-lg">
+                <option value="">A definir</option>
+                <option value="Correo">Correo</option>
+                <option value="Moto">Moto</option>
+                <option value="Retira">Retira</option>
+              </select>
+              <small class="field-guide">Elegí cómo se le entrega el paquete.</small>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="customer-address">Dirección</label>
+              <input type="text" id="customer-address" class="form-control form-control-lg" placeholder="Calle, número, piso/depto">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="customer-city">Localidad / Ciudad</label>
+              <input type="text" id="customer-city" class="form-control form-control-lg" placeholder="Ej: Morón, GBA">
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="customer-notes">Notas (opcional)</label>
+              <input type="text" id="customer-notes" class="form-control form-control-lg" placeholder="Ej: recibe por la tarde, CP 1708...">
+            </div>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
+          <button type="submit" class="btn btn-gold">Guardar datos</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: ANOTAR / EDITAR FARDO -->
   <div id="modal-bale" class="modal-overlay">
     <div class="modal-card modal-compact">
       <div class="modal-header">
-        <h3 id="bale-modal-title">📦 Anotar Fardo nuevo</h3>
+        <h3 id="bale-modal-title">📦 Anotar Fardo</h3>
         <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
       </div>
       <form id="form-bale" onsubmit="App.saveBale(event)">
@@ -420,11 +473,12 @@
           <div class="simple-form-stack">
             <div class="form-group">
               <label class="form-label" for="bale-name">Nombre del fardo *</label>
-              <input type="text" id="bale-name" class="form-control form-control-lg" required placeholder="Ej: Fardo Abril">
+              <input type="text" id="bale-name" class="form-control form-control-lg" required placeholder="Ej: Fardo Abril Vestidos">
             </div>
             <div class="form-group">
               <label class="form-label" for="bale-purchase-cost">Costo total ($) *</label>
-              <input type="number" id="bale-purchase-cost" class="form-control form-control-lg" required min="0" step="0.5" placeholder="Ej: 100000">
+              <input type="number" id="bale-purchase-cost" class="form-control form-control-lg" required min="0" step="0.5" placeholder="Ej: 150000">
+              <small class="field-guide">Lo que pagaste por todo el fardo (podés incluir envío).</small>
             </div>
             <div class="form-group">
               <label class="form-label" for="bale-date">Fecha</label>
@@ -440,126 +494,42 @@
     </div>
   </div>
 
-  <!-- MODAL: PRENDA (4 CAMPOS ESENCIALES) -->
-  <div id="modal-garment" class="modal-overlay">
-    <div class="modal-card modal-compact">
-      <div class="modal-header">
-        <h3 id="garment-modal-title">👗 Agregar Prenda</h3>
-        <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
-      </div>
-      <form id="form-garment" onsubmit="App.saveGarment(event)">
-        <input type="hidden" id="garment-id">
-        <div class="modal-body">
-          <div class="simple-form-stack">
-            <div class="form-group">
-              <label class="form-label" for="garment-name">Nombre o descripción *</label>
-              <input type="text" id="garment-name" class="form-control form-control-lg" required placeholder="Ej: Vestido rosa floral">
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="garment-sale-price">Precio de venta ($) *</label>
-              <input type="number" id="garment-sale-price" class="form-control form-control-lg" required min="0" step="0.5" placeholder="Ej: 18000">
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="garment-bale-id">¿De qué fardo es?</label>
-              <select id="garment-bale-id" class="form-control form-control-lg">
-                <option value="">Sin fardo / Ropa suelta</option>
-              </select>
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="garment-sku">Código (opcional)</label>
-              <input type="text" id="garment-sku" class="form-control form-control-lg" placeholder="Se crea solo si lo dejás vacío">
-            </div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-primary-pink">Guardar Prenda</button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- MODAL: VENTA EN 2 CLICS ("¡VENDIDA!") -->
-  <div id="modal-quick-sell" class="modal-overlay">
-    <div class="modal-card modal-compact">
-      <div class="modal-header">
-        <h3>🎉 ¡Prenda vendida!</h3>
-        <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
-      </div>
-      <form id="form-quick-sell" onsubmit="App.submitQuickSell(event)">
-        <input type="hidden" id="sell-garment-id">
-        <div class="modal-body">
-          <div id="sell-garment-preview" class="sell-garment-preview"></div>
-
-          <div class="simple-form-stack">
-            <div class="form-group">
-              <label class="form-label" for="sell-buyer-name">¿A quién se lo vendiste?</label>
-              <input type="text" id="sell-buyer-name" class="form-control form-control-lg" list="buyers-datalist" placeholder="Ej: @sofi_tiktok o María" autocomplete="off">
-              <datalist id="buyers-datalist"></datalist>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label">¿Ya pagó?</label>
-              <div class="pay-toggle-grid">
-                <button type="button" class="pay-toggle-btn active-paid" id="btn-sell-paid-yes" onclick="App.setSellPaidState(true)">
-                  ✅ Sí, ya pagó
-                </button>
-                <button type="button" class="pay-toggle-btn" id="btn-sell-paid-no" onclick="App.setSellPaidState(false)">
-                  ⏳ Me debe
-                </button>
-              </div>
-            </div>
-
-            <div class="form-group">
-              <label class="form-label" for="sell-final-price">Precio final ($)</label>
-              <input type="number" id="sell-final-price" class="form-control form-control-lg price-highlight-input" required min="0" step="0.5" placeholder="0">
-            </div>
-          </div>
-        </div>
-        <div class="modal-footer">
-          <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" id="btn-confirm-sell" class="btn btn-gold btn-confirm-sell">
-            Confirmar venta
-          </button>
-        </div>
-      </form>
-    </div>
-  </div>
-
-  <!-- MODAL: CREAR / EDITAR USUARIO (OCULTO PARA ADMIN) -->
+  <!-- MODAL: CREAR / EDITAR USUARIO DEL EQUIPO -->
   <div id="modal-user" class="modal-overlay">
     <div class="modal-card modal-compact">
       <div class="modal-header">
-        <h3 id="user-modal-title">✨ Nuevo Usuario</h3>
+        <h3 id="user-modal-title">✨ Nueva Integrante</h3>
         <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
       </div>
       <form id="form-user" onsubmit="App.saveUser(event)">
         <input type="hidden" id="user-id">
         <div class="modal-body">
-          <div class="form-grid">
-            <div class="form-group col-span-2">
-              <label class="form-label" for="user-display-name">Nombre visible *</label>
-              <input type="text" id="user-display-name" class="form-control" required minlength="2" placeholder="Ej: Camila Pérez">
+          <div class="simple-form-stack">
+            <div class="form-group">
+              <label class="form-label" for="user-display-name">Nombre *</label>
+              <input type="text" id="user-display-name" class="form-control form-control-lg" required minlength="2" placeholder="Ej: Cami">
+            </div>
+            <div class="live-row-2">
+              <div class="form-group">
+                <label class="form-label" for="user-username">Usuario *</label>
+                <input type="text" id="user-username" class="form-control form-control-lg" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9._-]{3,30}" placeholder="Ej: cami">
+              </div>
+              <div class="form-group">
+                <label class="form-label" for="user-role">Rol *</label>
+                <select id="user-role" class="form-control form-control-lg">
+                  <option value="vendedora">Equipo</option>
+                  <option value="admin">Admin (Control)</option>
+                </select>
+              </div>
             </div>
             <div class="form-group">
-              <label class="form-label" for="user-username">Usuario *</label>
-              <input type="text" id="user-username" class="form-control" required minlength="3" maxlength="30" pattern="[a-zA-Z0-9._-]{3,30}" placeholder="Ej: cami">
-            </div>
-            <div class="form-group">
-              <label class="form-label" for="user-role">Rol *</label>
-              <select id="user-role" class="form-control">
-                <option value="vendedora">Vendedora</option>
-                <option value="admin">Administradora</option>
-              </select>
-            </div>
-            <div class="form-group col-span-2">
-              <label class="form-label" for="user-password">Contraseña <span id="user-password-hint" style="font-weight:500; color:var(--text-muted);">(mínimo 4 caracteres)</span></label>
+              <label class="form-label" for="user-password">Contraseña <span id="user-password-hint" style="font-weight:500; color:var(--text-muted);">(mín. 4 caracteres)</span></label>
               <div class="password-input-wrap">
-                <input type="password" id="user-password" class="form-control" minlength="4" placeholder="Escribí una contraseña">
+                <input type="password" id="user-password" class="form-control form-control-lg" minlength="4" placeholder="Escribí una contraseña">
                 <button type="button" class="password-toggle-btn" onclick="App.togglePasswordVisibility('user-password', this)" aria-label="Mostrar u ocultar contraseña">👁️</button>
               </div>
             </div>
-            <div class="form-group col-span-2" id="user-active-group" style="display:none;">
+            <div class="form-group" id="user-active-group" style="display:none;">
               <label class="form-checkbox-row">
                 <input type="checkbox" id="user-active" checked>
                 <span>Usuario activo (puede iniciar sesión)</span>
@@ -569,7 +539,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-primary-pink">Guardar Usuario</button>
+          <button type="submit" class="btn btn-primary-pink">Guardar</button>
         </div>
       </form>
     </div>
@@ -580,20 +550,24 @@
     <p>🌸 <strong>Cuñadas Chic</strong></p>
   </footer>
 
-  <!-- BARRA INFERIOR MÓVIL: EXACTAMENTE 3 PESTAÑAS -->
-  <nav class="mobile-bottom-nav mobile-bottom-nav-3" aria-label="Navegación en celular">
-    <button type="button" class="mobile-nav-btn active" data-tab="inicio">
-      <span class="mobile-nav-icon">🏠</span>
-      <span class="mobile-nav-label">Inicio</span>
+  <!-- BARRA INFERIOR MÓVIL: 4 PESTAÑAS -->
+  <nav class="mobile-bottom-nav mobile-bottom-nav-4" aria-label="Navegación en celular">
+    <button type="button" class="mobile-nav-btn active" data-tab="anotar">
+      <span class="mobile-nav-icon">🎙️</span>
+      <span class="mobile-nav-label">Anotar</span>
     </button>
-    <button type="button" class="mobile-nav-btn" data-tab="ropa">
-      <span class="mobile-nav-icon">👗</span>
-      <span class="mobile-nav-label">Mi Ropa</span>
+    <button type="button" class="mobile-nav-btn" data-tab="operaciones">
+      <span class="mobile-nav-icon">📦</span>
+      <span class="mobile-nav-label">Cobros</span>
+      <span class="mobile-cart-badge" id="mobile-badge-ops-count" style="display:none;">0</span>
     </button>
-    <button type="button" class="mobile-nav-btn" data-tab="ventas">
-      <span class="mobile-nav-icon">🧾</span>
-      <span class="mobile-nav-label">Ventas</span>
-      <span class="mobile-cart-badge" id="mobile-badge-pending-count" style="display:none;">0</span>
+    <button type="button" class="mobile-nav-btn" data-tab="clientas">
+      <span class="mobile-nav-icon">👥</span>
+      <span class="mobile-nav-label">Clientas</span>
+    </button>
+    <button type="button" class="mobile-nav-btn admin-only" data-tab="control" style="display:none;">
+      <span class="mobile-nav-icon">📊</span>
+      <span class="mobile-nav-label">Control</span>
     </button>
   </nav>
 

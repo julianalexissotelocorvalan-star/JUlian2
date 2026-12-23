@@ -47,12 +47,17 @@ CREATE TABLE IF NOT EXISTS garments (
 CREATE TABLE IF NOT EXISTS customers (
     id SERIAL PRIMARY KEY,
     name VARCHAR(255) NOT NULL,
+    tiktok VARCHAR(120) DEFAULT '',
     phone VARCHAR(100),
     email VARCHAR(255),
     instagram VARCHAR(100),
     city VARCHAR(100),
     address VARCHAR(255),
+    shipping_method VARCHAR(60) DEFAULT '',
     notes TEXT,
+    updated_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    updated_by_name VARCHAR(120),
+    updated_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -60,16 +65,29 @@ CREATE TABLE IF NOT EXISTS customers (
 CREATE TABLE IF NOT EXISTS sales (
     id SERIAL PRIMARY KEY,
     invoice_code VARCHAR(100) NOT NULL UNIQUE,
+    item_code VARCHAR(60),
     customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
     sale_date TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     subtotal NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
     discount NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
     total_amount NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
-    payment_status VARCHAR(50) NOT NULL DEFAULT 'pagado',
+    workflow_status VARCHAR(30) NOT NULL DEFAULT 'reservada',
+    payment_status VARCHAR(50) NOT NULL DEFAULT 'pendiente',
     amount_paid NUMERIC(10, 2) NOT NULL DEFAULT 0.00,
-    payment_method VARCHAR(100) DEFAULT 'Efectivo',
-    delivery_status VARCHAR(100) DEFAULT 'Entregado en Mano',
+    payment_method VARCHAR(100) DEFAULT 'Transferencia',
+    delivery_status VARCHAR(100) DEFAULT 'Pendiente',
     notes TEXT,
+    created_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    created_by_name VARCHAR(120),
+    paid_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    paid_by_name VARCHAR(120),
+    paid_at TIMESTAMP WITH TIME ZONE,
+    shipped_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    shipped_by_name VARCHAR(120),
+    shipped_at TIMESTAMP WITH TIME ZONE,
+    cancelled_by_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+    cancelled_by_name VARCHAR(120),
+    cancelled_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 

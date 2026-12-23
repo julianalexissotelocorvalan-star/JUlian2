@@ -538,13 +538,13 @@ async function handleRequest(req, res) {
 
       if (pathname === '/api/customers' && method === 'POST') {
         const body = await parseRequestBody(req);
-        const newCustomer = await db.createCustomer(body);
+        const newCustomer = await db.createCustomer(body, currentUser);
         await recordActivity(
           currentUser,
           'crear',
           'clienta',
           newCustomer ? newCustomer.id : null,
-          `Agregó a la clienta "${newCustomer.name}"`
+          `Agregó a la clienta "${newCustomer.name}"${newCustomer.tiktok ? ` (${newCustomer.tiktok})` : ''}`
         );
         return sendJSON(res, 201, { success: true, data: newCustomer });
       }
@@ -553,14 +553,14 @@ async function handleRequest(req, res) {
       if (customerMatch && method === 'PUT') {
         const customerId = parseInt(customerMatch[1], 10);
         const body = await parseRequestBody(req);
-        const updated = await db.updateCustomer(customerId, body);
+        const updated = await db.updateCustomer(customerId, body, currentUser);
         if (!updated) return sendJSON(res, 404, { success: false, error: 'Clienta no encontrada' });
         await recordActivity(
           currentUser,
           'editar',
           'clienta',
           updated.id,
-          `Modificó los datos de la clienta "${updated.name}"`
+          `Actualizó los datos de "${updated.name}"${updated.shipping_method ? ` · envío: ${updated.shipping_method}` : ''}`
         );
         return sendJSON(res, 200, { success: true, data: updated });
       }
@@ -598,32 +598,92 @@ async function handleRequest(req, res) {
 
       if (pathname === '/api/sales' && method === 'POST') {
         const body = await parseRequestBody(req);
-        const newSale = await db.createSale(body);
-        const customerLabel = newSale.customer_name || 'Mostrador';
-        const itemsCount = newSale.items ? newSale.items.length : 0;
+        const newSale = await db.createSale(body, currentUser);
+        const customerLabel = newSale.customer_name || newSale.customer_tiktok || 'Mostrador';
+        const codeLabel = newSale.item_code || newSale.invoice_code;
+        const statusLabel = newSale.workflow_status === 'para_despachar' ? 'pagada en el acto' : 'reservada (falta pagar)';
         await recordActivity(
           currentUser,
-          'cobrar',
+          'anotar_venta',
           'venta',
           newSale.id,
-          `Registró venta ${newSale.invoice_code} por ${formatMoneyText(newSale.total_amount)} (${itemsCount} prenda${itemsCount === 1 ? '' : 's'} - ${customerLabel})`,
-          { invoice_code: newSale.invoice_code, payment_status: newSale.payment_status, payment_method: newSale.payment_method }
+          `Anotó venta ${codeLabel} por ${formatMoneyText(newSale.total_amount)} para ${customerLabel} (${statusLabel})`,
+          { item_code: newSale.item_code, workflow_status: newSale.workflow_status }
         );
         return sendJSON(res, 201, { success: true, data: newSale });
+      }
+
+      if (pathname === '/api/sales/ship-batch' && method === 'POST') {
+        const body = await parseRequestBody(req);
+        const shippedRows = await db.shipSalesBatch(body.sale_ids, currentUser);
+        const codes = shippedRows.map(r => r.item_code || `#${r.id}`).join(', ');
+        const buyerLabel = String(body.customer_label || '').trim();
+        await recordActivity(
+          currentUser,
+          'despachar',
+          'venta',
+          shippedRows[0] ? shippedRows[0].id : null,
+          `Despachó paquete${buyerLabel ? ` de ${buyerLabel}` : ''} (${shippedRows.length} prenda${shippedRows.length === 1 ? '' : 's'}${codes ? `: ${codes}` : ''})`,
+          { sale_ids: shippedRows.map(r => r.id) }
+        );
+        return sendJSON(res, 200, { success: true, data: { count: shippedRows.length, sales: shippedRows } });
+      }
+
+      if (saleMatch && method === 'PUT') {
+        const saleId = parseInt(saleMatch[1], 10);
+        const body = await parseRequestBody(req);
+        const updated = await db.updateSaleDetails(saleId, body, currentUser);
+        if (!updated) return sendJSON(res, 404, { success: false, error: 'Venta no encontrada' });
+        const codeLabel = updated.item_code || updated.invoice_code;
+        await recordActivity(
+          currentUser,
+          'editar',
+          'venta',
+          updated.id,
+          `Corrigió la venta ${codeLabel} (${formatMoneyText(updated.total_amount)} - ${updated.customer_name || 'Mostrador'})`
+        );
+        return sendJSON(res, 200, { success: true, data: updated });
+      }
+
+      const statusMatch = pathname.match(/^\/api\/sales\/(\d+)\/status$/);
+      if (statusMatch && method === 'PUT') {
+        const saleId = parseInt(statusMatch[1], 10);
+        const body = await parseRequestBody(req);
+        const nextStatus = String(body.status || '').trim();
+        if (!['reservada', 'para_despachar', 'entregada', 'baja'].includes(nextStatus)) {
+          return sendJSON(res, 400, { success: false, error: 'Estado de venta inválido.' });
+        }
+        const updated = await db.updateSaleWorkflowStatus(saleId, nextStatus, currentUser);
+        if (!updated) return sendJSON(res, 404, { success: false, error: 'Venta no encontrada' });
+
+        const codeLabel = updated.item_code || updated.invoice_code;
+        const customerLabel = updated.customer_name || 'Mostrador';
+        const actionMap = {
+          para_despachar: { action: 'cobrar', text: `Marcó como pagada la venta ${codeLabel} de ${customerLabel} (${formatMoneyText(updated.total_amount)})` },
+          entregada: { action: 'despachar', text: `Marcó como enviada la venta ${codeLabel} de ${customerLabel}` },
+          baja: { action: 'baja', text: `Dio de baja la venta ${codeLabel} de ${customerLabel}` },
+          reservada: { action: 'editar', text: `Volvió a "Falta pagar" la venta ${codeLabel} de ${customerLabel}` }
+        };
+        const meta = actionMap[nextStatus];
+        await recordActivity(currentUser, meta.action, 'venta', updated.id, meta.text, { workflow_status: nextStatus });
+        return sendJSON(res, 200, { success: true, data: updated });
       }
 
       const paymentMatch = pathname.match(/^\/api\/sales\/(\d+)\/payment$/);
       if (paymentMatch && method === 'PUT') {
         const saleId = parseInt(paymentMatch[1], 10);
         const body = await parseRequestBody(req);
-        const updated = await db.updateSalePayment(saleId, body.payment_status, body.amount_paid);
+        const updated = await db.updateSalePayment(saleId, body.payment_status, body.amount_paid, currentUser);
         if (!updated) return sendJSON(res, 404, { success: false, error: 'Venta no encontrada' });
+        const codeLabel = updated.item_code || updated.invoice_code;
         await recordActivity(
           currentUser,
-          'actualizar_pago',
+          body.payment_status === 'pagado' ? 'cobrar' : 'actualizar_pago',
           'venta',
           updated.id,
-          `Actualizó pago del ticket ${updated.invoice_code}: ${updated.payment_status} (${formatMoneyText(updated.amount_paid)})`,
+          body.payment_status === 'pagado'
+            ? `Marcó como pagada la venta ${codeLabel} (${formatMoneyText(updated.total_amount)})`
+            : `Actualizó pago de ${codeLabel}: ${updated.payment_status} (${formatMoneyText(updated.amount_paid)})`,
           { payment_status: updated.payment_status, amount_paid: Number(updated.amount_paid) }
         );
         return sendJSON(res, 200, { success: true, data: updated });
