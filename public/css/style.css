@@ -2043,3 +2043,936 @@ body.app-locked .pos-mobile-cart-bar {
     display: none !important;
   }
 }
+
+/* ==============================================================================
+   INTERFAZ ULTRA SIMPLE DE 3 PESTAÑAS (MOBILE-FIRST)
+   Inicio · Mi Ropa · Ventas
+   ============================================================================== */
+
+.main-content-simple {
+  max-width: 1080px;
+  width: 100%;
+  margin: 0 auto;
+  padding: 1.5rem 1.25rem 3rem;
+}
+
+.simple-page-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1.25rem;
+}
+
+.simple-page-header h2 {
+  font-size: 1.55rem;
+  font-weight: 900;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+}
+
+.simple-page-header p {
+  font-size: 0.92rem;
+  color: var(--text-secondary);
+  font-weight: 600;
+  margin-top: 0.15rem;
+}
+
+.nav-pending-dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: #f59e0b;
+  color: #ffffff;
+  font-size: 0.72rem;
+  font-weight: 900;
+  margin-left: 0.2rem;
+}
+
+.nav-tab-btn.active .nav-pending-dot {
+  background: #ffffff;
+  color: var(--pink-deep);
+}
+
+.btn-icon-subtle {
+  padding: 0.4rem 0.55rem;
+  font-size: 1rem;
+  border-radius: 10px;
+  opacity: 0.75;
+}
+
+.btn-icon-subtle:hover {
+  opacity: 1;
+}
+
+/* ---------- 1. INICIO: 3 KPI GRANDES ---------- */
+.inicio-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 1rem;
+  margin-bottom: 1.75rem;
+}
+
+.inicio-kpi-card {
+  background: rgba(255, 255, 255, 0.96);
+  border-radius: 22px;
+  padding: 1.35rem 1.4rem;
+  border: 2px solid #fbcfe8;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  transition: transform 0.2s ease, box-shadow 0.2s ease;
+}
+
+.inicio-kpi-card:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.inicio-kpi-invested {
+  border-color: #fbcfe8;
+  background: linear-gradient(155deg, #ffffff 0%, #fff0f5 100%);
+}
+
+.inicio-kpi-sold {
+  border-color: #fde68a;
+  background: linear-gradient(155deg, #ffffff 0%, #fffbeb 100%);
+}
+
+.inicio-kpi-profit {
+  border-color: #a7f3d0;
+  background: linear-gradient(155deg, #ffffff 0%, #ecfdf5 100%);
+}
+
+.inicio-kpi-profit.is-pending {
+  border-color: #fbcfe8;
+  background: linear-gradient(155deg, #ffffff 0%, #fff5f8 100%);
+}
+
+.inicio-kpi-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+
+.inicio-kpi-label {
+  font-size: 0.92rem;
+  font-weight: 800;
+  color: var(--text-secondary);
+}
+
+.inicio-kpi-icon {
+  font-size: 1.45rem;
+}
+
+.inicio-kpi-value {
+  font-size: 2rem;
+  font-weight: 900;
+  color: var(--text-primary);
+  letter-spacing: -0.02em;
+  line-height: 1.15;
+}
+
+.inicio-kpi-invested .inicio-kpi-value {
+  color: var(--pink-deep);
+}
+
+.inicio-kpi-sold .inicio-kpi-value {
+  color: var(--gold-700);
+}
+
+.inicio-kpi-profit .inicio-kpi-value {
+  color: #047857;
+}
+
+.inicio-kpi-profit.is-pending .inicio-kpi-value {
+  color: var(--text-secondary);
+}
+
+.inicio-kpi-sub {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+/* Barras de progreso por fardo */
+.bale-progress-section {
+  background: rgba(255, 255, 255, 0.94);
+  border: 2px solid #fbcfe8;
+  border-radius: 24px;
+  padding: 1.35rem 1.45rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.bale-progress-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 1.1rem;
+}
+
+.bale-progress-header h3 {
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: var(--text-primary);
+}
+
+.bale-progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.9rem;
+}
+
+.bale-progress-card {
+  background: #fff9fb;
+  border: 1.5px solid #fadbe5;
+  border-radius: 18px;
+  padding: 1.05rem 1.15rem;
+  cursor: pointer;
+  transition: all 0.2s ease;
+}
+
+.bale-progress-card:hover {
+  border-color: var(--primary-pink);
+  background: #ffffff;
+  box-shadow: var(--shadow-sm);
+}
+
+.bale-progress-card.is-paid-off {
+  background: linear-gradient(135deg, #fffbeb 0%, #ecfdf5 100%);
+  border-color: #fde68a;
+}
+
+.bale-progress-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.55rem;
+}
+
+.bale-progress-name {
+  font-size: 1.02rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.bale-progress-copy {
+  font-size: 0.88rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-top: 0.15rem;
+}
+
+.bale-paid-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  padding: 0.35rem 0.75rem;
+  border-radius: 999px;
+  background: linear-gradient(135deg, #fef3c7 0%, #d1fae5 100%);
+  border: 1.5px solid #6ee7b7;
+  color: #065f46;
+  font-size: 0.8rem;
+  font-weight: 800;
+  margin-bottom: 0.55rem;
+}
+
+.bale-progress-track {
+  width: 100%;
+  height: 14px;
+  border-radius: 999px;
+  background: #fce7f3;
+  overflow: hidden;
+}
+
+.bale-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--pink-gradient);
+  transition: width 0.35s ease;
+}
+
+.bale-progress-fill.is-paid-off {
+  background: linear-gradient(90deg, #f59e0b 0%, #10b981 100%);
+}
+
+.bale-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+  font-size: 0.8rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-top: 0.5rem;
+}
+
+.bale-progress-link {
+  color: var(--pink-deep);
+  font-weight: 800;
+}
+
+/* ---------- 2. MI ROPA (UNIFICADA) ---------- */
+.btn-new-main {
+  padding: 0.8rem 1.5rem;
+  font-size: 1rem;
+  font-weight: 900;
+  border-radius: 999px;
+  box-shadow: var(--shadow-pink);
+  flex-shrink: 0;
+}
+
+.ropa-filters-card {
+  background: rgba(255, 255, 255, 0.95);
+  border: 2px solid #fbcfe8;
+  border-radius: 22px;
+  padding: 1rem;
+  margin-bottom: 1.15rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+  box-shadow: var(--shadow-sm);
+}
+
+.ropa-search-wrap {
+  max-width: none;
+  width: 100%;
+}
+
+.ropa-search-wrap input {
+  font-size: 1rem;
+  padding: 0.78rem 1rem 0.78rem 2.6rem;
+  border-radius: 14px;
+}
+
+/* Chips horizontales de fardos */
+.bale-chips-row {
+  display: flex;
+  gap: 0.5rem;
+  overflow-x: auto;
+  padding-bottom: 0.2rem;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.bale-chips-row::-webkit-scrollbar {
+  display: none;
+}
+
+.bale-chip {
+  border: 1.5px solid #fbcfe8;
+  background: #fff5f8;
+  color: var(--text-secondary);
+  padding: 0.52rem 1rem;
+  border-radius: 999px;
+  font-size: 0.88rem;
+  font-weight: 700;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: all 0.18s ease;
+  flex-shrink: 0;
+}
+
+.bale-chip:hover {
+  border-color: var(--primary-pink);
+  color: var(--pink-deep);
+}
+
+.bale-chip.active {
+  background: var(--pink-gradient);
+  border-color: transparent;
+  color: #ffffff;
+  box-shadow: 0 4px 12px rgba(244, 63, 104, 0.28);
+}
+
+/* Toggle Disponibles / Vendidas */
+.status-toggle-group {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.4rem;
+  background: #ffe4ee;
+  padding: 0.3rem;
+  border-radius: 16px;
+}
+
+.status-toggle-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.92rem;
+  font-weight: 800;
+  padding: 0.65rem 0.85rem;
+  border-radius: 12px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  transition: all 0.18s ease;
+}
+
+.status-toggle-btn span {
+  background: rgba(190, 24, 93, 0.12);
+  color: var(--pink-deep);
+  font-size: 0.78rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 999px;
+}
+
+.status-toggle-btn.active {
+  background: #ffffff;
+  color: var(--pink-deep);
+  box-shadow: 0 3px 10px rgba(244, 63, 104, 0.16);
+}
+
+.status-toggle-btn.active span {
+  background: var(--primary-pink);
+  color: #ffffff;
+}
+
+/* Banner contextual de fardo seleccionado */
+.selected-bale-banner {
+  background: linear-gradient(135deg, #fffbeb 0%, #fff0f5 100%);
+  border: 2px solid #fde68a;
+  border-radius: 20px;
+  padding: 1rem 1.15rem;
+  margin-bottom: 1.15rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.85rem;
+}
+
+.selected-bale-info h4 {
+  font-size: 1.05rem;
+  font-weight: 900;
+  color: var(--text-primary);
+}
+
+.selected-bale-info p {
+  font-size: 0.84rem;
+  font-weight: 700;
+  color: var(--text-secondary);
+  margin-top: 0.15rem;
+}
+
+.selected-bale-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  flex-wrap: wrap;
+}
+
+/* Tarjetas de prendas (mobile-first) */
+.garment-cards-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
+  gap: 0.95rem;
+}
+
+.garment-card {
+  background: rgba(255, 255, 255, 0.97);
+  border: 2px solid #fbcfe8;
+  border-radius: 20px;
+  padding: 1.05rem 1.1rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+  box-shadow: var(--shadow-sm);
+  transition: transform 0.18s ease, box-shadow 0.18s ease;
+}
+
+.garment-card:hover {
+  box-shadow: var(--shadow-md);
+}
+
+.garment-card.is-sold {
+  background: #fdf8fa;
+  border-color: #ead5de;
+}
+
+.garment-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.65rem;
+}
+
+.garment-card-title {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: var(--text-primary);
+  line-height: 1.3;
+}
+
+.garment-card-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+  align-items: center;
+}
+
+.garment-bale-tag {
+  font-size: 0.76rem;
+  font-weight: 700;
+  background: #fffbeb;
+  color: var(--gold-700);
+  border: 1px solid #fde68a;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+}
+
+.garment-card-price {
+  font-size: 1.38rem;
+  font-weight: 900;
+  color: var(--primary-pink);
+  white-space: nowrap;
+}
+
+.garment-card.is-sold .garment-card-price {
+  color: var(--text-secondary);
+}
+
+.garment-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin-top: auto;
+}
+
+.btn-sold-cta {
+  flex: 1;
+  background: var(--gold-gradient);
+  color: #ffffff;
+  border: none;
+  border-radius: 14px;
+  padding: 0.8rem 1rem;
+  font-size: 1rem;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: var(--shadow-gold);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+
+.btn-sold-cta:hover {
+  filter: brightness(1.04);
+  transform: translateY(-1px);
+}
+
+.btn-sold-cta:active {
+  transform: scale(0.98);
+}
+
+.btn-garment-icon {
+  width: 44px;
+  height: 44px;
+  border-radius: 12px;
+  border: 1.5px solid #fadbe5;
+  background: #fff5f8;
+  cursor: pointer;
+  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.15s ease;
+}
+
+.btn-garment-icon:hover {
+  background: #ffe4ee;
+}
+
+.btn-garment-icon.btn-del:hover {
+  background: #ffe4e6;
+  border-color: #fda4af;
+}
+
+.sold-pill-badge {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  padding: 0.65rem 0.9rem;
+  border-radius: 14px;
+  background: #f3e8ff;
+  color: #6b21a8;
+  font-size: 0.9rem;
+  font-weight: 800;
+}
+
+/* ---------- 3. VENTAS (HISTORIAL + CLIENTAS) ---------- */
+.pending-debt-banner {
+  background: linear-gradient(135deg, #fffbeb 0%, #fef3c7 100%);
+  border: 2px solid #fbbf24;
+  border-radius: 18px;
+  padding: 0.95rem 1.15rem;
+  margin-bottom: 1rem;
+  font-size: 0.95rem;
+  font-weight: 800;
+  color: #92400e;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+
+.sales-filter-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 0.4rem;
+  background: #ffe4ee;
+  padding: 0.35rem;
+  border-radius: 18px;
+  margin-bottom: 1.15rem;
+}
+
+.sales-filter-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.9rem;
+  font-weight: 800;
+  padding: 0.7rem 0.6rem;
+  border-radius: 14px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+  transition: all 0.18s ease;
+}
+
+.sales-filter-btn span {
+  background: rgba(190, 24, 93, 0.12);
+  color: var(--pink-deep);
+  font-size: 0.75rem;
+  padding: 0.08rem 0.45rem;
+  border-radius: 999px;
+}
+
+.sales-filter-btn.active {
+  background: #ffffff;
+  color: var(--pink-deep);
+  box-shadow: 0 3px 10px rgba(244, 63, 104, 0.16);
+}
+
+.sales-filter-btn.active span {
+  background: var(--primary-pink);
+  color: #ffffff;
+}
+
+.sales-cards-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.sale-card {
+  background: rgba(255, 255, 255, 0.97);
+  border: 2px solid #fbcfe8;
+  border-radius: 20px;
+  padding: 1.05rem 1.2rem;
+  box-shadow: var(--shadow-sm);
+  display: flex;
+  flex-direction: column;
+  gap: 0.65rem;
+}
+
+.sale-card.is-pending {
+  border-color: #fcd34d;
+  background: linear-gradient(155deg, #ffffff 0%, #fffbeb 100%);
+}
+
+.sale-card-top {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+
+.sale-card-buyer {
+  font-size: 1.05rem;
+  font-weight: 900;
+  color: var(--text-primary);
+}
+
+.sale-card-items {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  margin-top: 0.15rem;
+}
+
+.sale-card-amount {
+  font-size: 1.32rem;
+  font-weight: 900;
+  color: var(--primary-pink);
+  white-space: nowrap;
+}
+
+.sale-card-bottom {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  border-top: 1.5px dashed #f5dbe4;
+  padding-top: 0.65rem;
+}
+
+.sale-card-date {
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.btn-mark-paid {
+  background: linear-gradient(135deg, #16a34a 0%, #10b981 100%);
+  color: #ffffff;
+  border: none;
+  border-radius: 14px;
+  padding: 0.75rem 1.2rem;
+  font-size: 0.95rem;
+  font-weight: 900;
+  cursor: pointer;
+  box-shadow: 0 5px 14px rgba(22, 163, 74, 0.28);
+  transition: transform 0.15s ease, filter 0.15s ease;
+}
+
+.btn-mark-paid:hover {
+  filter: brightness(1.05);
+  transform: translateY(-1px);
+}
+
+.btn-mark-paid:active {
+  transform: scale(0.98);
+}
+
+/* ---------- MODALES COMPACTOS Y VENTA EN 2 CLICS ---------- */
+.modal-compact {
+  max-width: 440px;
+}
+
+.simple-form-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.form-control-lg {
+  font-size: 1.05rem !important;
+  padding: 0.85rem 1rem;
+  border-radius: 14px;
+}
+
+.new-choice-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 0.85rem;
+}
+
+.new-choice-btn {
+  width: 100%;
+  border: 2px solid #fbcfe8;
+  border-radius: 20px;
+  padding: 1.25rem 1.15rem;
+  background: #fff9fb;
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  transition: all 0.18s ease;
+}
+
+.new-choice-btn.choice-bale {
+  border-color: #fde68a;
+  background: linear-gradient(135deg, #fffbeb 0%, #ffffff 100%);
+}
+
+.new-choice-btn.choice-garment {
+  border-color: #fbcfe8;
+  background: linear-gradient(135deg, #fff0f5 0%, #ffffff 100%);
+}
+
+.new-choice-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: var(--shadow-md);
+}
+
+.choice-icon {
+  font-size: 1.85rem;
+  margin-bottom: 0.15rem;
+}
+
+.choice-title {
+  font-size: 1.1rem;
+  font-weight: 900;
+  color: var(--text-primary);
+}
+
+.choice-desc {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.sell-garment-preview {
+  background: #fff0f5;
+  border: 1.5px solid #fbcfe8;
+  border-radius: 16px;
+  padding: 0.85rem 1rem;
+  margin-bottom: 1rem;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  font-weight: 800;
+  color: var(--text-primary);
+}
+
+.pay-toggle-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.65rem;
+}
+
+.pay-toggle-btn {
+  border: 2px solid #ead5de;
+  background: #ffffff;
+  color: var(--text-secondary);
+  border-radius: 16px;
+  padding: 0.95rem 0.65rem;
+  font-size: 0.95rem;
+  font-weight: 800;
+  cursor: pointer;
+  transition: all 0.18s ease;
+}
+
+.pay-toggle-btn.active-paid {
+  border-color: #16a34a;
+  background: #dcfce7;
+  color: #166534;
+  box-shadow: 0 4px 12px rgba(22, 163, 74, 0.18);
+}
+
+.pay-toggle-btn.active-owes {
+  border-color: #d97706;
+  background: #fef3c7;
+  color: #92400e;
+  box-shadow: 0 4px 12px rgba(217, 119, 6, 0.18);
+}
+
+.price-highlight-input {
+  font-size: 1.35rem !important;
+  font-weight: 900;
+  color: var(--pink-deep);
+}
+
+.btn-confirm-sell {
+  padding: 0.85rem 1.4rem;
+  font-size: 1rem;
+  font-weight: 900;
+}
+
+/* Estado vacío amigable */
+.empty-state-card {
+  grid-column: 1 / -1;
+  background: rgba(255, 255, 255, 0.94);
+  border: 2px dashed #fbcfe8;
+  border-radius: 22px;
+  padding: 2.5rem 1.5rem;
+  text-align: center;
+}
+
+.empty-state-icon {
+  font-size: 2.8rem;
+  margin-bottom: 0.6rem;
+}
+
+.empty-state-card h4 {
+  font-size: 1.15rem;
+  font-weight: 900;
+  color: var(--pink-deep);
+  margin-bottom: 0.3rem;
+}
+
+.empty-state-card p {
+  font-size: 0.9rem;
+  color: var(--text-secondary);
+  margin-bottom: 1.15rem;
+}
+
+/* Ajustes responsive */
+@media (max-width: 768px) {
+  .main-content-simple {
+    padding: 1.1rem 0.9rem 2rem;
+  }
+
+  .inicio-kpi-grid {
+    grid-template-columns: 1fr;
+    gap: 0.75rem;
+  }
+
+  .inicio-kpi-card {
+    padding: 1.15rem 1.2rem;
+  }
+
+  .inicio-kpi-value {
+    font-size: 1.7rem;
+  }
+
+  .ropa-header {
+    align-items: center;
+  }
+
+  .btn-new-main {
+    padding: 0.7rem 1.15rem;
+    font-size: 0.95rem;
+  }
+
+  .garment-cards-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .selected-bale-banner {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .selected-bale-actions {
+    width: 100%;
+  }
+
+  .selected-bale-actions .btn-primary-pink {
+    flex: 1;
+    justify-content: center;
+  }
+
+  .btn-mark-paid {
+    width: 100%;
+    text-align: center;
+    justify-content: center;
+  }
+
+  .mobile-bottom-nav-3 {
+    height: calc(66px + env(safe-area-inset-bottom, 12px));
+  }
+
+  .mobile-bottom-nav-3 .mobile-nav-icon {
+    font-size: 1.4rem;
+  }
+
+  .mobile-bottom-nav-3 .mobile-nav-label {
+    font-size: 0.78rem;
+  }
+}

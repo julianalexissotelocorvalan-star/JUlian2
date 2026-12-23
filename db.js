@@ -162,18 +162,24 @@ function getDashboardMetrics() {
     LEFT JOIN garments g ON b.id = g.bale_id
     LEFT JOIN sale_items si ON g.id = si.garment_id
     GROUP BY b.id
-    ORDER BY b.id ASC
+    ORDER BY b.id DESC
   `).all().map(b => {
-    const recovered = b.recovered_revenue || 0;
-    const invested = b.invested_cost || 1;
-    const balance = recovered - invested;
-    const roiPercentage = ((recovered - invested) / invested) * 100;
-    const recoveryProgress = Math.min(100, Math.round((recovered / invested) * 100));
+    const recovered = Number(b.recovered_revenue || 0);
+    const invested = Number(b.invested_cost || 0);
+    const balance = Number((recovered - invested).toFixed(2));
+    const roiPercentage = invested > 0 ? ((recovered - invested) / invested) * 100 : 0;
+    const rawProgress = invested > 0 ? Math.round((recovered / invested) * 100) : 0;
+    const recoveryProgress = Math.min(100, rawProgress);
+    const isPaidOff = invested > 0 && recovered >= invested;
     return {
       ...b,
+      invested_cost: invested,
+      recovered_revenue: recovered,
       balance,
       roiPercentage: Number(roiPercentage.toFixed(1)),
-      recoveryProgress
+      rawProgress,
+      recoveryProgress,
+      isPaidOff
     };
   });
 
@@ -206,6 +212,7 @@ function getDashboardMetrics() {
       s.invoice_code,
       s.sale_date,
       s.total_amount,
+      s.amount_paid,
       s.payment_status,
       s.payment_method,
       c.name as customer_name,
@@ -223,6 +230,7 @@ function getDashboardMetrics() {
       pendingReceivables: Number(salesSummary.pending_receivables.toFixed(2)),
       costOfSold: Number(costOfSold.toFixed(2)),
       totalBalesInvested: Number(balesCostSummary.total_bales_invested.toFixed(2)),
+      realNetProfit: Number((totalRevenue - balesCostSummary.total_bales_invested).toFixed(2)),
       operatingExpenses: Number(operatingExpenses.toFixed(2)),
       netProfitOnSold: Number(netProfitOnSold.toFixed(2)),
       grossProfitMargin: Number(grossProfitMargin.toFixed(1)),
@@ -291,33 +299,36 @@ function createBale(data) {
     parseInt(data.estimated_pieces || 0),
     parseInt(data.actual_pieces || 0),
     data.arrival_date || new Date().toISOString().slice(0, 10),
-    data.status || 'recibido',
+    data.status || 'abierto_activo',
     data.notes || ''
   );
   return getBaleById(result.lastInsertRowid);
 }
 
-function updateBale(id, data) {
+function updateBale(id, data = {}) {
+  const existing = getBaleById(id);
+  if (!existing) return null;
+
   const stmt = db.prepare(`
     UPDATE bales 
     SET name = ?, category = ?, supplier = ?, origin_country = ?, purchase_cost = ?, shipping_cost = ?, customs_cost = ?, other_expenses = ?, weight_kg = ?, estimated_pieces = ?, actual_pieces = ?, arrival_date = ?, status = ?, notes = ?
     WHERE id = ?
   `);
   stmt.run(
-    data.name,
-    data.category,
-    data.supplier,
-    data.origin_country,
-    Number(data.purchase_cost || 0),
-    Number(data.shipping_cost || 0),
-    Number(data.customs_cost || 0),
-    Number(data.other_expenses || 0),
-    Number(data.weight_kg || 0),
-    parseInt(data.estimated_pieces || 0),
-    parseInt(data.actual_pieces || 0),
-    data.arrival_date,
-    data.status,
-    data.notes,
+    data.name !== undefined ? data.name : existing.name,
+    data.category !== undefined ? data.category : existing.category,
+    data.supplier !== undefined ? data.supplier : existing.supplier,
+    data.origin_country !== undefined ? data.origin_country : existing.origin_country,
+    data.purchase_cost !== undefined ? Number(data.purchase_cost || 0) : Number(existing.purchase_cost || 0),
+    data.shipping_cost !== undefined ? Number(data.shipping_cost || 0) : Number(existing.shipping_cost || 0),
+    data.customs_cost !== undefined ? Number(data.customs_cost || 0) : Number(existing.customs_cost || 0),
+    data.other_expenses !== undefined ? Number(data.other_expenses || 0) : Number(existing.other_expenses || 0),
+    data.weight_kg !== undefined ? Number(data.weight_kg || 0) : Number(existing.weight_kg || 0),
+    data.estimated_pieces !== undefined ? parseInt(data.estimated_pieces || 0, 10) : parseInt(existing.estimated_pieces || 0, 10),
+    data.actual_pieces !== undefined ? parseInt(data.actual_pieces || 0, 10) : parseInt(existing.actual_pieces || 0, 10),
+    data.arrival_date !== undefined && data.arrival_date !== '' ? data.arrival_date : existing.arrival_date,
+    data.status !== undefined ? data.status : existing.status,
+    data.notes !== undefined ? data.notes : existing.notes,
     id
   );
   return getBaleById(id);
@@ -451,26 +462,36 @@ function unpackBaleGarments(baleId, count, baseCategory, defaultPrice) {
   return { message: `Se generaron exitosamente ${createdItems.length} prendas vinculadas al fardo ${bale.code}`, count: createdItems.length };
 }
 
-function updateGarment(id, data) {
+function updateGarment(id, data = {}) {
+  const existing = getGarmentById(id);
+  if (!existing) return null;
+
+  const nextBaleId = data.bale_id !== undefined
+    ? (data.bale_id ? parseInt(data.bale_id, 10) : null)
+    : existing.bale_id;
+  const nextSku = data.sku !== undefined && String(data.sku).trim() !== ''
+    ? String(data.sku).trim().toUpperCase()
+    : existing.sku;
+
   const stmt = db.prepare(`
     UPDATE garments
     SET bale_id = ?, sku = ?, name = ?, category = ?, brand = ?, size = ?, color = ?, condition = ?, cost_price = ?, sale_price = ?, status = ?, barcode = ?, notes = ?
     WHERE id = ?
   `);
   stmt.run(
-    data.bale_id ? parseInt(data.bale_id) : null,
-    data.sku.toUpperCase(),
-    data.name,
-    data.category,
-    data.brand,
-    data.size,
-    data.color,
-    data.condition,
-    Number(data.cost_price || 0),
-    Number(data.sale_price || 0),
-    data.status,
-    data.barcode,
-    data.notes,
+    nextBaleId,
+    nextSku,
+    data.name !== undefined ? data.name : existing.name,
+    data.category !== undefined ? data.category : existing.category,
+    data.brand !== undefined ? data.brand : existing.brand,
+    data.size !== undefined ? data.size : existing.size,
+    data.color !== undefined ? data.color : existing.color,
+    data.condition !== undefined ? data.condition : existing.condition,
+    data.cost_price !== undefined ? Number(data.cost_price || 0) : Number(existing.cost_price || 0),
+    data.sale_price !== undefined ? Number(data.sale_price || 0) : Number(existing.sale_price || 0),
+    data.status !== undefined ? data.status : existing.status,
+    data.barcode !== undefined ? data.barcode : existing.barcode,
+    data.notes !== undefined ? data.notes : existing.notes,
     id
   );
   return getGarmentById(id);
@@ -551,7 +572,8 @@ function getAllSales() {
       c.phone as customer_phone,
       c.instagram as customer_instagram,
       (SELECT COUNT(*) FROM sale_items si WHERE si.sale_id = s.id) as items_count,
-      (SELECT COALESCE(SUM(si.profit), 0) FROM sale_items si WHERE si.sale_id = s.id) as total_profit
+      (SELECT COALESCE(SUM(si.profit), 0) FROM sale_items si WHERE si.sale_id = s.id) as total_profit,
+      (SELECT GROUP_CONCAT(g.name, ', ') FROM sale_items si JOIN garments g ON si.garment_id = g.id WHERE si.sale_id = s.id) as items_summary
     FROM sales s
     LEFT JOIN customers c ON s.customer_id = c.id
     ORDER BY s.id DESC
@@ -593,71 +615,200 @@ function getSaleById(id) {
   return { ...sale, items };
 }
 
-// Registrar una nueva venta completa
+// Registrar una nueva venta completa (soporta prendas del inventario e ítems de venta rápida)
 function createSale(data) {
-  // data: { customer_id, items: [garment_id], discount, payment_status, amount_paid, payment_method, delivery_status, notes }
-  if (!data.items || data.items.length === 0) {
-    throw new Error('La venta debe incluir al menos una prenda');
+  if (!Array.isArray(data.items) || data.items.length === 0) {
+    const err = new Error('La venta debe incluir al menos una prenda o ítem rápido');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const existingIds = [];
+  const finalPriceById = new Map();
+  const quickItems = [];
+
+  for (const rawItem of data.items) {
+    if (rawItem && typeof rawItem === 'object' && rawItem.quick) {
+      const name = String(rawItem.name || '').trim();
+      const price = Number(rawItem.price);
+      const quantity = parseInt(rawItem.quantity || 1, 10);
+      if (!name || Number.isNaN(price) || price < 0 || Number.isNaN(quantity) || quantity < 1) {
+        const err = new Error('Revisá el nombre, precio y cantidad del ítem rápido');
+        err.statusCode = 400;
+        throw err;
+      }
+      quickItems.push({
+        name,
+        price,
+        quantity,
+        category: String(rawItem.category || 'Venta rápida').trim() || 'Venta rápida',
+        bale_id: rawItem.bale_id ? parseInt(rawItem.bale_id, 10) : null,
+        cost_price: Number(rawItem.cost_price || 0)
+      });
+    } else {
+      const id = typeof rawItem === 'object' && rawItem !== null ? parseInt(rawItem.id, 10) : parseInt(rawItem, 10);
+      if (Number.isInteger(id) && id > 0 && !existingIds.includes(id)) {
+        existingIds.push(id);
+        if (rawItem && typeof rawItem === 'object' && rawItem.final_price !== undefined && rawItem.final_price !== null && rawItem.final_price !== '') {
+          const fp = Number(rawItem.final_price);
+          if (Number.isFinite(fp) && fp >= 0) {
+            finalPriceById.set(id, fp);
+          }
+        }
+      }
+    }
+  }
+
+  if (existingIds.length === 0 && quickItems.length === 0) {
+    const err = new Error('La venta debe incluir al menos una prenda o ítem rápido');
+    err.statusCode = 400;
+    throw err;
   }
 
   const invoiceCode = data.invoice_code || `VTA-${new Date().getFullYear()}-${String(Date.now()).slice(-4)}`;
   const saleDate = data.sale_date || new Date().toISOString().replace('T', ' ').slice(0, 16);
 
-  // Obtener prendas y validar que estén disponibles
-  const garmentIds = data.items.map(item => typeof item === 'object' ? item.id : item);
-  const placeholders = garmentIds.map(() => '?').join(',');
-  const garments = db.prepare(`SELECT * FROM garments WHERE id IN (${placeholders})`).all(...garmentIds);
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    let garments = [];
+    if (existingIds.length > 0) {
+      const placeholders = existingIds.map(() => '?').join(',');
+      garments = db.prepare(`SELECT * FROM garments WHERE id IN (${placeholders})`).all(...existingIds);
 
-  if (garments.length !== garmentIds.length) {
-    throw new Error('Una o más prendas seleccionadas no existen');
+      if (garments.length !== existingIds.length) {
+        const err = new Error('Una o más prendas seleccionadas no existen');
+        err.statusCode = 400;
+        throw err;
+      }
+
+      const alreadySold = garments.find(g => g.status === 'vendido');
+      if (alreadySold) {
+        const err = new Error(`La prenda "${alreadySold.name}" ya fue vendida`);
+        err.statusCode = 400;
+        throw err;
+      }
+    }
+
+    const soldItems = [];
+    let subtotal = 0;
+
+    for (const g of garments) {
+      const hasFinalPrice = finalPriceById.has(g.id);
+      const salePrice = hasFinalPrice ? finalPriceById.get(g.id) : Number(g.sale_price);
+      const costPrice = Number(g.cost_price);
+      subtotal += salePrice;
+      soldItems.push({ id: g.id, sale_price: salePrice, cost_price: costPrice, isQuick: false, updatePrice: hasFinalPrice });
+    }
+
+    const insertQuickStmt = db.prepare(`
+      INSERT INTO garments (bale_id, sku, name, category, brand, size, color, condition, cost_price, sale_price, status, barcode, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'vendido', ?, ?)
+    `);
+
+    const tsSuffix = String(Date.now()).slice(-6);
+    for (let idx = 0; idx < quickItems.length; idx++) {
+      const q = quickItems[idx];
+      const sku = `RAP-${tsSuffix}-${idx + 1}-${Math.floor(Math.random() * 90 + 10)}`;
+      const itemName = q.quantity > 1 ? `${q.name} (x${q.quantity})` : q.name;
+      const itemSalePrice = Number((q.price * q.quantity).toFixed(2));
+      const itemCostPrice = Number((q.cost_price * q.quantity).toFixed(2));
+      const baleId = Number.isInteger(q.bale_id) && q.bale_id > 0 ? q.bale_id : null;
+
+      const quickResult = insertQuickStmt.run(
+        baleId,
+        sku,
+        itemName,
+        q.category,
+        'Venta rápida',
+        'Único',
+        '',
+        'Excelente',
+        itemCostPrice,
+        itemSalePrice,
+        '',
+        'Venta rápida'
+      );
+
+      subtotal += itemSalePrice;
+      soldItems.push({
+        id: Number(quickResult.lastInsertRowid),
+        sale_price: itemSalePrice,
+        cost_price: itemCostPrice,
+        isQuick: true
+      });
+    }
+
+    let resolvedCustomerId = data.customer_id ? parseInt(data.customer_id, 10) : null;
+    const cleanBuyerName = String(data.buyer_name || '').trim();
+    if (!resolvedCustomerId && cleanBuyerName) {
+      const existingCust = db.prepare(`
+        SELECT id FROM customers
+        WHERE LOWER(name) = LOWER(?) OR (instagram IS NOT NULL AND instagram <> '' AND LOWER(instagram) = LOWER(?))
+        LIMIT 1
+      `).get(cleanBuyerName, cleanBuyerName);
+      if (existingCust) {
+        resolvedCustomerId = existingCust.id;
+      } else {
+        const igHandle = cleanBuyerName.startsWith('@') ? cleanBuyerName : '';
+        const newCustRes = db.prepare(`
+          INSERT INTO customers (name, phone, email, instagram, city, address, notes)
+          VALUES (?, '', '', ?, '', '', '')
+        `).run(cleanBuyerName, igHandle);
+        resolvedCustomerId = Number(newCustRes.lastInsertRowid);
+      }
+    }
+
+    const discount = Number(data.discount || 0);
+    const totalAmount = Math.max(0, subtotal - discount);
+    const paymentStatus = data.payment_status || 'pagado';
+    const amountPaid = paymentStatus === 'pagado' ? totalAmount : Number(data.amount_paid || 0);
+
+    const insertSaleStmt = db.prepare(`
+      INSERT INTO sales (invoice_code, customer_id, sale_date, subtotal, discount, total_amount, payment_status, amount_paid, payment_method, delivery_status, notes)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `);
+
+    const saleResult = insertSaleStmt.run(
+      invoiceCode,
+      resolvedCustomerId,
+      saleDate,
+      subtotal,
+      discount,
+      totalAmount,
+      paymentStatus,
+      amountPaid,
+      data.payment_method || 'Efectivo',
+      data.delivery_status || 'Entregado',
+      data.notes || ''
+    );
+
+    const saleId = Number(saleResult.lastInsertRowid);
+
+    const insertItemStmt = db.prepare(`
+      INSERT INTO sale_items (sale_id, garment_id, unit_price, unit_cost)
+      VALUES (?, ?, ?, ?)
+    `);
+
+    const updateGarmentStmt = db.prepare(`UPDATE garments SET status = 'vendido' WHERE id = ?`);
+    const updateGarmentPriceStmt = db.prepare(`UPDATE garments SET status = 'vendido', sale_price = ? WHERE id = ?`);
+
+    for (const item of soldItems) {
+      insertItemStmt.run(saleId, item.id, item.sale_price, item.cost_price);
+      if (!item.isQuick) {
+        if (item.updatePrice) {
+          updateGarmentPriceStmt.run(item.sale_price, item.id);
+        } else {
+          updateGarmentStmt.run(item.id);
+        }
+      }
+    }
+
+    db.exec('COMMIT');
+    return getSaleById(saleId);
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
   }
-
-  let subtotal = 0;
-  for (const g of garments) {
-    subtotal += g.sale_price;
-  }
-
-  const discount = Number(data.discount || 0);
-  const totalAmount = Math.max(0, subtotal - discount);
-  const paymentStatus = data.payment_status || 'pagado';
-  const amountPaid = paymentStatus === 'pagado' ? totalAmount : Number(data.amount_paid || 0);
-
-  // Insertar cabecera de venta
-  const insertSaleStmt = db.prepare(`
-    INSERT INTO sales (invoice_code, customer_id, sale_date, subtotal, discount, total_amount, payment_status, amount_paid, payment_method, delivery_status, notes)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-  `);
-
-  const saleResult = insertSaleStmt.run(
-    invoiceCode,
-    data.customer_id ? parseInt(data.customer_id) : null,
-    saleDate,
-    subtotal,
-    discount,
-    totalAmount,
-    paymentStatus,
-    amountPaid,
-    data.payment_method || 'Efectivo',
-    data.delivery_status || 'Entregado',
-    data.notes || ''
-  );
-
-  const saleId = saleResult.lastInsertRowid;
-
-  // Insertar cada ítem de venta y actualizar estado de la prenda a 'vendido'
-  const insertItemStmt = db.prepare(`
-    INSERT INTO sale_items (sale_id, garment_id, unit_price, unit_cost)
-    VALUES (?, ?, ?, ?)
-  `);
-
-  const updateGarmentStmt = db.prepare(`UPDATE garments SET status = 'vendido' WHERE id = ?`);
-
-  for (const g of garments) {
-    insertItemStmt.run(saleId, g.id, g.sale_price, g.cost_price);
-    updateGarmentStmt.run(g.id);
-  }
-
-  return getSaleById(saleId);
 }
 
 // Actualizar estado de pago de una venta existente
