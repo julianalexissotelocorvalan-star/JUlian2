@@ -1208,6 +1208,55 @@ function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
   }
 }
 
+function paySalesBatch(saleIds, actor = null) {
+  const cleanIds = Array.isArray(saleIds)
+    ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
+    : [];
+  if (cleanIds.length === 0) {
+    const err = new Error('No se indicaron prendas para cobrar.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const actorId = actor ? actor.id : null;
+  const actorName = actor ? actor.display_name : null;
+  const placeholders = cleanIds.map(() => '?').join(',');
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const targets = db.prepare(
+      `SELECT id, item_code, customer_id, total_amount FROM sales WHERE id IN (${placeholders}) AND COALESCE(workflow_status, 'reservada') = 'reservada'`
+    ).all(...cleanIds);
+
+    if (targets.length > 0) {
+      const targetIds = targets.map(t => t.id);
+      const tPlaceholders = targetIds.map(() => '?').join(',');
+      db.prepare(`
+        UPDATE sales
+        SET workflow_status = 'para_despachar',
+            payment_status = 'pagado',
+            amount_paid = total_amount,
+            paid_by_id = ?,
+            paid_by_name = ?,
+            paid_at = ?
+        WHERE id IN (${tPlaceholders})
+      `).run(actorId, actorName, nowIso, ...targetIds);
+
+      db.prepare(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id IN (${tPlaceholders}))
+      `).run(...targetIds);
+    }
+
+    db.exec('COMMIT');
+    return targets;
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
+}
+
 function shipSalesBatch(saleIds, actor = null) {
   const cleanIds = Array.isArray(saleIds)
     ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
@@ -1569,6 +1618,7 @@ module.exports = {
   createSale,
   updateSaleDetails,
   updateSaleWorkflowStatus,
+  paySalesBatch,
   shipSalesBatch,
   updateSalePayment,
   getAllExpenses,

@@ -198,6 +198,13 @@ const API = {
     });
   },
 
+  async paySalesBatch(saleIds, customerLabel = '') {
+    return this.request('/sales/pay-batch', {
+      method: 'POST',
+      body: JSON.stringify({ sale_ids: saleIds, customer_label: customerLabel })
+    });
+  },
+
   async shipSalesBatch(saleIds, customerLabel = '') {
     return this.request('/sales/ship-batch', {
       method: 'POST',

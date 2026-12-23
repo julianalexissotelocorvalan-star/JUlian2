@@ -150,7 +150,12 @@
             <label class="form-label" for="live-buyer">Clienta *</label>
             <input type="text" id="live-buyer" class="form-control form-control-lg" required list="buyers-datalist" placeholder="Ej: @mili_tiktok o María" autocomplete="off">
             <datalist id="buyers-datalist"></datalist>
-            <small class="field-guide">Escribí su usuario o nombre. Si ya compró, elegila de la lista.</small>
+            <small class="field-guide">Escribí su usuario o nombre. Si ya compró, elegila de la lista o tocá un chip abajo.</small>
+            <div id="live-buyer-chips" class="bale-chips-row live-buyer-chips-wrap" style="display:none;"></div>
+            <label class="live-keep-buyer">
+              <input type="checkbox" id="live-keep-buyer">
+              <span>Seguir anotando prendas para la misma clienta</span>
+            </label>
           </div>
 
           <div class="live-row-2" style="margin-top:0.9rem;">

@@ -613,6 +613,23 @@ async function handleRequest(req, res) {
         return sendJSON(res, 201, { success: true, data: newSale });
       }
 
+      if (pathname === '/api/sales/pay-batch' && method === 'POST') {
+        const body = await parseRequestBody(req);
+        const paidRows = await db.paySalesBatch(body.sale_ids, currentUser);
+        const totalAmount = paidRows.reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
+        const codes = paidRows.map(r => r.item_code || `#${r.id}`).join(', ');
+        const buyerLabel = String(body.customer_label || '').trim();
+        await recordActivity(
+          currentUser,
+          'cobrar',
+          'venta',
+          paidRows[0] ? paidRows[0].id : null,
+          `Cobró ${paidRows.length} prenda${paidRows.length === 1 ? '' : 's'}${buyerLabel ? ` de ${buyerLabel}` : ''} (${formatMoneyText(totalAmount)}${codes ? `: ${codes}` : ''})`,
+          { sale_ids: paidRows.map(r => r.id), total_amount: totalAmount }
+        );
+        return sendJSON(res, 200, { success: true, data: { count: paidRows.length, total_amount: totalAmount, sales: paidRows } });
+      }
+
       if (pathname === '/api/sales/ship-batch' && method === 'POST') {
         const body = await parseRequestBody(req);
         const shippedRows = await db.shipSalesBatch(body.sale_ids, currentUser);

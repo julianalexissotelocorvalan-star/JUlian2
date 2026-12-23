@@ -490,6 +490,50 @@ const App = {
   // ----------------------------------------------------------------------------
   // 1. ANOTAR (VIVO)
   // ----------------------------------------------------------------------------
+  encodeArg(value) {
+    return encodeURIComponent(String(value ?? '')).replace(/'/g, '%27');
+  },
+
+  startAddingForBuyer(encodedBuyer) {
+    const buyer = typeof encodedBuyer === 'string' ? decodeURIComponent(encodedBuyer) : '';
+    const buyerEl = document.getElementById('live-buyer');
+    const keepEl = document.getElementById('live-keep-buyer');
+    const codeEl = document.getElementById('live-code');
+    if (buyerEl) buyerEl.value = buyer;
+    if (keepEl) keepEl.checked = true;
+    this.switchTab('anotar');
+    setTimeout(() => codeEl?.focus(), 60);
+  },
+
+  async copyTextFallback(text) {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      try {
+        await navigator.clipboard.writeText(text);
+        return true;
+      } catch (_) {}
+    }
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      const ok = document.execCommand('copy');
+      ta.remove();
+      return ok;
+    } catch (_) {
+      return false;
+    }
+  },
+
+  async copyBuyerSummary(encodedText) {
+    const text = decodeURIComponent(encodedText || '');
+    const ok = await this.copyTextFallback(text);
+    this.toast(ok ? '📋 Resumen copiado para pegar en WhatsApp' : 'No se pudo copiar automáticamente', ok ? 'success' : 'error');
+  },
+
   async submitLiveSale(e) {
     e.preventDefault();
     const codeEl = document.getElementById('live-code');
@@ -498,6 +542,7 @@ const App = {
     const descEl = document.getElementById('live-desc');
     const baleEl = document.getElementById('live-bale');
     const paidEl = document.getElementById('live-paid-now');
+    const keepEl = document.getElementById('live-keep-buyer');
     const btn = document.getElementById('btn-live-submit');
 
     const itemCode = codeEl.value.trim().toUpperCase();
@@ -506,6 +551,7 @@ const App = {
     const description = descEl.value.trim();
     const baleId = baleEl.value ? parseInt(baleEl.value, 10) : null;
     const paidNow = paidEl.checked;
+    const keepBuyer = Boolean(keepEl && keepEl.checked);
 
     if (!itemCode || Number.isNaN(price) || price < 0 || !buyerName) {
       this.toast('Completá código, precio y clienta', 'error');
@@ -523,8 +569,20 @@ const App = {
         paid_now: paidNow
       });
 
-      document.getElementById('form-live-sale').reset();
-      this.toast(paidNow ? `✅ ${itemCode} anotada y cobrada` : `✨ ${itemCode} anotada en Falta Pagar`);
+      codeEl.value = '';
+      priceEl.value = '';
+      descEl.value = '';
+      if (!keepBuyer) {
+        buyerEl.value = '';
+        baleEl.value = '';
+        paidEl.checked = false;
+      }
+
+      this.toast(
+        paidNow
+          ? `✅ ${itemCode} anotada y cobrada`
+          : (keepBuyer ? `✨ ${itemCode} sumada a ${buyerName}` : `✨ ${itemCode} anotada en Falta Pagar`)
+      );
       await this.refreshBusinessData();
       setTimeout(() => codeEl.focus(), 60);
     } catch (err) {
@@ -537,6 +595,7 @@ const App = {
   renderAnotar() {
     const listEl = document.getElementById('live-today-list');
     const countEl = document.getElementById('live-today-count');
+    const chipsEl = document.getElementById('live-buyer-chips');
     if (!listEl) return;
 
     const todayKey = this.getArgentinaDateKey(new Date());
@@ -544,6 +603,30 @@ const App = {
       if (this.getSaleWorkflowStatus(s) === 'baja') return false;
       return this.getArgentinaDateKey(s.created_at || s.sale_date) === todayKey;
     });
+
+    // Chips rápidos de clientas activas hoy con cantidad acumulada
+    if (chipsEl) {
+      const buyerCounts = new Map();
+      for (const s of todaySales) {
+        const raw = (s.customer_tiktok || s.customer_name || '').trim();
+        if (!raw) continue;
+        const key = s.customer_id ? `c-${s.customer_id}` : raw.toLowerCase();
+        if (!buyerCounts.has(key)) {
+          buyerCounts.set(key, { label: raw, count: 0 });
+        }
+        buyerCounts.get(key).count += 1;
+      }
+      const chips = Array.from(buyerCounts.values());
+      if (chips.length > 0) {
+        chipsEl.style.display = 'flex';
+        chipsEl.innerHTML = chips.map(ch =>
+          `<button type="button" class="bale-chip" onclick="App.startAddingForBuyer('${this.encodeArg(ch.label)}')">${this.escapeHtml(ch.label)} (${ch.count})</button>`
+        ).join('');
+      } else {
+        chipsEl.style.display = 'none';
+        chipsEl.innerHTML = '';
+      }
+    }
 
     if (countEl) countEl.textContent = `${todaySales.length} hoy`;
 
@@ -565,6 +648,7 @@ const App = {
             : `<span class="badge badge-amber">Falta pagar</span>`);
       const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
       const timeText = this.formatTimeOnly(s.created_at || s.sale_date);
+      const quickBuyer = (s.customer_tiktok || s.customer_name || '').trim();
 
       return `
         <div class="live-today-item">
@@ -579,6 +663,7 @@ const App = {
           </div>
           <div class="live-today-right">
             <strong style="font-size:1.15rem; color:var(--primary-pink);">${this.formatMoney(s.total_amount)}</strong>
+            ${quickBuyer ? `<button type="button" class="btn-another-item" onclick="App.startAddingForBuyer('${this.encodeArg(quickBuyer)}')">+ Otra</button>` : ''}
             <button type="button" class="btn-garment-icon" title="Corregir venta" onclick="App.openEditSaleModal(${s.id})">✏️</button>
           </div>
         </div>
@@ -672,27 +757,89 @@ const App = {
         return;
       }
 
-      listEl.innerHTML = items.map(s => {
-        const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
-        const audit = this.buildAuditLine(s, false);
+      // Agrupar reservas por clienta (cuenta acumulada)
+      const groupsMap = new Map();
+      for (const s of items) {
+        const key = s.customer_id ? `cust-${s.customer_id}` : `solo-${s.id}`;
+        if (!groupsMap.has(key)) {
+          groupsMap.set(key, {
+            key,
+            customerId: s.customer_id || null,
+            buyerDisplay: this.getBuyerDisplay(s),
+            quickBuyer: (s.customer_tiktok || s.customer_name || '').trim(),
+            sales: []
+          });
+        }
+        groupsMap.get(key).sales.push(s);
+      }
+
+      const groups = Array.from(groupsMap.values());
+      const grandTotal = items.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+      const summaryBanner = `
+        <div class="ops-summary-banner">
+          ⏳ Falta cobrar ${this.formatMoney(grandTotal)} · ${groups.length} clienta${groups.length === 1 ? '' : 's'} · ${items.length} prenda${items.length === 1 ? '' : 's'}
+        </div>
+      `;
+
+      listEl.innerHTML = summaryBanner + groups.map(grp => {
+        const totalAcc = grp.sales.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+        const idsJson = JSON.stringify(grp.sales.map(s => s.id));
+        const encodedBuyer = this.encodeArg(grp.buyerDisplay);
+        const encodedQuickBuyer = this.encodeArg(grp.quickBuyer);
+
+        const waLines = [
+          `Hola ${grp.buyerDisplay}! Te paso el resumen de tus prendas en Cuñadas Chic:`,
+          ...grp.sales.map(s => {
+            const d = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+            return `• ${this.getSaleCode(s)}${d ? ` (${d})` : ''}: ${this.formatMoney(s.total_amount)}`;
+          }),
+          `Total: ${this.formatMoney(totalAcc)}`
+        ].join('\n');
+        const encodedSummary = this.encodeArg(waLines);
+
+        const paidBtnText = grp.sales.length > 1
+          ? `✅ Ya pagó todo (${this.formatMoney(totalAcc)})`
+          : `✅ Ya pagó`;
+
         return `
-          <div class="sale-card is-pending">
-            <div class="sale-card-top">
-              <div style="min-width:0;">
-                <div class="live-today-top">
-                  <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
-                  <span class="sale-card-buyer">${this.escapeHtml(this.getBuyerDisplay(s))}</span>
+          <div class="pack-card is-reserved">
+            <div class="pack-header">
+              <div>
+                <div class="pack-buyer">${this.escapeHtml(grp.buyerDisplay)}</div>
+                <div style="display:flex; gap:0.4rem; flex-wrap:wrap; margin-top:0.3rem; align-items:center;">
+                  <span class="badge badge-amber">${grp.sales.length} prenda${grp.sales.length === 1 ? '' : 's'}</span>
                 </div>
-                ${desc ? `<div class="sale-card-items">👗 ${this.escapeHtml(desc)}</div>` : ''}
-                ${audit ? `<div class="audit-meta-line">${this.escapeHtml(audit)} • ${this.escapeHtml(this.formatDateTime(s.created_at || s.sale_date))}</div>` : `<div class="audit-meta-line">${this.escapeHtml(this.formatDateTime(s.created_at || s.sale_date))}</div>`}
               </div>
-              <div class="sale-card-amount">${this.formatMoney(s.total_amount)}</div>
+              <div class="pack-total" style="color:var(--primary-pink);">${this.formatMoney(totalAcc)}</div>
+            </div>
+
+            <div class="pack-items-list">
+              ${grp.sales.map(s => {
+                const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+                const audit = this.buildAuditLine(s, false);
+                return `
+                  <div class="pack-item-row">
+                    <div style="min-width:0;">
+                      <div class="live-today-top">
+                        <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                        <span style="font-weight:700; font-size:0.9rem;">${this.escapeHtml(desc || 'Prenda del vivo')}</span>
+                      </div>
+                      <div class="audit-meta-line">${this.escapeHtml(audit ? `${audit} • ` : '')}${this.escapeHtml(this.formatDateTime(s.created_at || s.sale_date))}</div>
+                    </div>
+                    <div class="pack-item-actions">
+                      <strong style="color:var(--primary-pink); margin-right:0.2rem;">${this.formatMoney(s.total_amount)}</strong>
+                      <button type="button" class="btn-garment-icon" style="width:32px; height:32px; font-size:0.82rem;" title="Corregir prenda" onclick="App.openEditSaleModal(${s.id})">✏️</button>
+                      <button type="button" class="btn-mini-cancel" title="Dar de baja solo esta prenda" onclick="App.cancelSale(${s.id}, '${this.encodeArg(this.getSaleCode(s))}')">✕</button>
+                    </div>
+                  </div>
+                `;
+              }).join('')}
             </div>
 
             <div class="ops-actions-row">
-              <button type="button" class="btn-mark-paid" onclick="App.changeSaleStatus(${s.id}, 'para_despachar')">✅ Ya pagó</button>
-              <button type="button" class="btn-garment-icon" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
-              <button type="button" class="btn-cancel-sale" onclick="App.cancelSale(${s.id}, '${this.escapeHtml(this.getSaleCode(s))}')">✕ Dar de baja</button>
+              <button type="button" class="btn-mark-paid" onclick='App.payPackage(${idsJson}, "${encodedBuyer}")'>${paidBtnText}</button>
+              <button type="button" class="btn-copy-summary" onclick="App.copyBuyerSummary('${encodedSummary}')">📋 Copiar resumen</button>
+              ${grp.quickBuyer ? `<button type="button" class="btn-another-item" style="padding:0.72rem 0.9rem; font-size:0.86rem;" onclick="App.startAddingForBuyer('${encodedQuickBuyer}')">+ Sumar prenda</button>` : ''}
             </div>
           </div>
         `;
@@ -707,6 +854,13 @@ const App = {
         return;
       }
 
+      // Mapa de cuántas prendas sin pagar tiene cada clienta (para avisar antes de despachar)
+      const pendingByCustomer = new Map();
+      for (const s of reservadas) {
+        if (!s.customer_id) continue;
+        pendingByCustomer.set(s.customer_id, (pendingByCustomer.get(s.customer_id) || 0) + 1);
+      }
+
       // Agrupar automáticamente por clienta
       const groupsMap = new Map();
       for (const s of items) {
@@ -716,6 +870,7 @@ const App = {
             key,
             customerId: s.customer_id || null,
             buyerDisplay: this.getBuyerDisplay(s),
+            quickBuyer: (s.customer_tiktok || s.customer_name || '').trim(),
             phone: s.customer_phone || '',
             address: s.customer_address || '',
             city: s.customer_city || '',
@@ -734,7 +889,9 @@ const App = {
         const shippingPill = grp.shippingMethod
           ? `<span class="ship-method-pill">🚚 ${this.escapeHtml(grp.shippingMethod)}</span>`
           : `<span class="ship-method-pill is-missing">⚠️ Falta método de envío</span>`;
-        const safeBuyerLabel = this.escapeHtml(grp.buyerDisplay).replace(/'/g, '&#39;');
+        const encodedBuyer = this.encodeArg(grp.buyerDisplay);
+        const encodedQuickBuyer = this.encodeArg(grp.quickBuyer);
+        const extraPending = grp.customerId ? (pendingByCustomer.get(grp.customerId) || 0) : 0;
 
         return `
           <div class="pack-card">
@@ -749,14 +906,23 @@ const App = {
               <div class="pack-total">${this.formatMoney(totalPack)}</div>
             </div>
 
+            ${extraPending > 0
+              ? `<div class="pack-pending-warning">⚠️ Tiene además ${extraPending} prenda${extraPending === 1 ? '' : 's'} sin pagar en "Falta Pagar".</div>`
+              : ''}
+
             <div class="pack-shipping-box">
               <div class="pack-shipping-lines">
                 <div>📞 ${grp.phone ? this.escapeHtml(grp.phone) : '<span style="color:#b45309;">Falta WhatsApp</span>'}</div>
                 <div>📍 ${grp.address || grp.city ? this.escapeHtml([grp.address, grp.city].filter(Boolean).join(' — ')) : (grp.shippingMethod === 'Retira' ? 'Retira personalmente' : '<span style="color:#b45309;">Falta dirección / localidad</span>')}</div>
               </div>
-              ${grp.customerId
-                ? `<button type="button" class="btn btn-sm btn-outline-pink" onclick="App.openEditCustomerModal(${grp.customerId})">${missingData ? '📝 Completar datos' : '✏️ Ver datos'}</button>`
-                : ''}
+              <div style="display:flex; gap:0.4rem; flex-wrap:wrap;">
+                ${grp.customerId
+                  ? `<button type="button" class="btn btn-sm btn-outline-pink" onclick="App.openEditCustomerModal(${grp.customerId})">${missingData ? '📝 Completar datos' : '✏️ Ver datos'}</button>`
+                  : ''}
+                ${grp.quickBuyer
+                  ? `<button type="button" class="btn-another-item" onclick="App.startAddingForBuyer('${encodedQuickBuyer}')">+ Sumar prenda</button>`
+                  : ''}
+              </div>
             </div>
 
             <div class="pack-items-list">
@@ -772,16 +938,16 @@ const App = {
                       </div>
                       ${audit ? `<div class="audit-meta-line">${this.escapeHtml(audit)}</div>` : ''}
                     </div>
-                    <div style="display:flex; align-items:center; gap:0.4rem;">
+                    <div class="pack-item-actions">
                       <strong style="color:var(--primary-pink);">${this.formatMoney(s.total_amount)}</strong>
-                      <button type="button" class="btn-garment-icon" style="width:34px; height:34px; font-size:0.85rem;" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
+                      <button type="button" class="btn-garment-icon" style="width:32px; height:32px; font-size:0.82rem;" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
                     </div>
                   </div>
                 `;
               }).join('')}
             </div>
 
-            <button type="button" class="btn-ship-cta" onclick='App.shipPackage(${idsJson}, "${safeBuyerLabel}")'>
+            <button type="button" class="btn-ship-cta" onclick='App.shipPackage(${idsJson}, "${encodedBuyer}")'>
               🚚 Marcar como enviado${grp.sales.length > 1 ? ` (${grp.sales.length} prendas)` : ''}
             </button>
           </div>
@@ -790,36 +956,85 @@ const App = {
       return;
     }
 
-    // Entregados
+    // Entregados — agrupados por envío/paquete
     const items = entregadas.filter(s => this.matchesOpsSearch(s));
     if (items.length === 0) {
       listEl.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">✅</div><h4>Todavía no hay paquetes enviados</h4><p>Acá queda el historial de todo lo que ya salió.</p></div>`;
       return;
     }
 
-    listEl.innerHTML = items.map(s => {
-      const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
-      const audit = this.buildAuditLine(s, true);
+    const delivMap = new Map();
+    for (const s of items) {
+      const stamp = s.shipped_at ? String(s.shipped_at).slice(0, 19) : this.getArgentinaDateKey(s.sale_date);
+      const key = s.customer_id ? `deliv-${s.customer_id}-${stamp}` : `solo-${s.id}`;
+      if (!delivMap.has(key)) {
+        delivMap.set(key, {
+          buyerDisplay: this.getBuyerDisplay(s),
+          shippedAt: s.shipped_at || s.sale_date,
+          sales: []
+        });
+      }
+      delivMap.get(key).sales.push(s);
+    }
+
+    listEl.innerHTML = Array.from(delivMap.values()).map(grp => {
+      const totalPack = grp.sales.reduce((sum, s) => sum + Number(s.total_amount || 0), 0);
+      const creators = [...new Set(grp.sales.map(s => s.created_by_name).filter(Boolean))];
+      const payers = [...new Set(grp.sales.map(s => s.paid_by_name).filter(Boolean))];
+      const shippers = [...new Set(grp.sales.map(s => s.shipped_by_name).filter(Boolean))];
+      const auditParts = [];
+      if (creators.length) auditParts.push(`Anotó: ${creators.join(', ')}`);
+      if (payers.length) auditParts.push(`Cobró: ${payers.join(', ')}`);
+      if (shippers.length) auditParts.push(`Despachó: ${shippers.join(', ')}`);
+
       return `
-        <div class="sale-card">
-          <div class="sale-card-top">
-            <div style="min-width:0;">
+        <div class="pack-card is-delivered">
+          <div class="pack-header">
+            <div>
               <div class="live-today-top">
-                <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
-                <span class="sale-card-buyer">${this.escapeHtml(this.getBuyerDisplay(s))}</span>
+                <span class="pack-buyer">${this.escapeHtml(grp.buyerDisplay)}</span>
                 <span class="badge badge-green">Enviado</span>
+                ${grp.sales.length > 1 ? `<span class="badge badge-pink">${grp.sales.length} prendas</span>` : ''}
               </div>
-              ${desc ? `<div class="sale-card-items">👗 ${this.escapeHtml(desc)}</div>` : ''}
-              <div class="audit-meta-line">${this.escapeHtml(audit || 'Sin responsables registrados')}</div>
+              <div class="audit-meta-line">${this.escapeHtml(auditParts.join(' • ') || 'Sin responsables registrados')}</div>
             </div>
-            <div class="sale-card-amount">${this.formatMoney(s.total_amount)}</div>
+            <div class="pack-total" style="color:var(--primary-pink);">${this.formatMoney(totalPack)}</div>
           </div>
-          <div class="sale-card-bottom">
-            <span class="sale-card-date">📅 ${this.escapeHtml(this.formatDateTime(s.shipped_at || s.sale_date))}</span>
+
+          <div class="pack-items-list">
+            ${grp.sales.map(s => {
+              const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+              return `
+                <div class="pack-item-row">
+                  <div class="live-today-top">
+                    <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                    <span style="font-weight:700; font-size:0.9rem;">${this.escapeHtml(desc || 'Prenda del vivo')}</span>
+                  </div>
+                  <strong style="color:var(--text-secondary);">${this.formatMoney(s.total_amount)}</strong>
+                </div>
+              `;
+            }).join('')}
           </div>
+
+          <div class="sale-card-date">📅 ${this.escapeHtml(this.formatDateTime(grp.shippedAt))}</div>
         </div>
       `;
     }).join('');
+  },
+
+  async payPackage(saleIds, encodedBuyer) {
+    const buyerLabel = decodeURIComponent(encodedBuyer || '');
+    try {
+      const res = await API.paySalesBatch(saleIds, buyerLabel);
+      const count = res.data ? res.data.count : saleIds.length;
+      this.toast(count > 1
+        ? `✅ ¡${count} prendas de ${buyerLabel} marcadas como pagadas!`
+        : `✅ ¡Pago registrado! Pasó a Para Despachar`
+      );
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    }
   },
 
   async changeSaleStatus(saleId, nextStatus) {
@@ -832,18 +1047,20 @@ const App = {
     }
   },
 
-  async cancelSale(saleId, code) {
-    if (!confirm(`¿Dar de baja la venta ${code}? No se va a sumar en la plata ni en los fardos.`)) return;
+  async cancelSale(saleId, encodedCode) {
+    const code = decodeURIComponent(encodedCode || '');
+    if (!confirm(`¿Dar de baja solo la prenda ${code}? Las demás prendas de la clienta siguen activas.`)) return;
     try {
       await API.updateSaleStatus(saleId, 'baja');
-      this.toast(`Venta ${code} dada de baja`);
+      this.toast(`Prenda ${code} dada de baja`);
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
     }
   },
 
-  async shipPackage(saleIds, buyerLabel) {
+  async shipPackage(saleIds, encodedBuyer) {
+    const buyerLabel = decodeURIComponent(encodedBuyer || '');
     try {
       await API.shipSalesBatch(saleIds, buyerLabel);
       this.toast(`🚚 ¡Paquete de ${buyerLabel} marcado como enviado!`);
@@ -890,6 +1107,40 @@ const App = {
       const pendingCount = Number(c.pending_count || 0);
       const toShipCount = Number(c.to_ship_count || 0);
       const deliveredCount = Number(c.delivered_count || 0);
+      const quickBuyer = (c.tiktok || c.name || '').trim();
+
+      const customerSales = this.sales.filter(s =>
+        Number(s.customer_id) === Number(c.id) && this.getSaleWorkflowStatus(s) !== 'baja'
+      );
+
+      const garmentsHtml = customerSales.length > 0 ? `
+        <details class="clienta-garments-details">
+          <summary>👗 Ver sus ${customerSales.length} prenda${customerSales.length === 1 ? '' : 's'}</summary>
+          <div class="clienta-garments-list">
+            ${customerSales.map(s => {
+              const st = this.getSaleWorkflowStatus(s);
+              const badge = st === 'entregada'
+                ? '<span class="badge badge-green">Enviada</span>'
+                : (st === 'para_despachar'
+                    ? '<span class="badge badge-purple">Paga</span>'
+                    : '<span class="badge badge-amber">Debe</span>');
+              const d = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+              return `
+                <div class="clienta-garment-row">
+                  <div style="min-width:0; display:flex; gap:0.35rem; align-items:center; flex-wrap:wrap;">
+                    <span class="code-chip-live" style="font-size:0.72rem; padding:0.1rem 0.45rem;">${this.escapeHtml(this.getSaleCode(s))}</span>
+                    <span style="font-weight:700;">${this.escapeHtml(d || 'Prenda')}</span>
+                  </div>
+                  <div style="display:flex; gap:0.35rem; align-items:center; flex-shrink:0;">
+                    ${badge}
+                    <strong>${this.formatMoney(s.total_amount)}</strong>
+                  </div>
+                </div>
+              `;
+            }).join('')}
+          </div>
+        </details>
+      ` : '';
 
       return `
         <div class="clienta-card">
@@ -914,11 +1165,16 @@ const App = {
             ${pendingCount === 0 && toShipCount === 0 && deliveredCount === 0 ? `<span class="badge badge-gray">Sin compras activas</span>` : ''}
           </div>
 
+          ${garmentsHtml}
+
           ${c.updated_by_name ? `<div class="audit-meta-line">Actualizó: ${this.escapeHtml(c.updated_by_name)}</div>` : ''}
 
-          <button type="button" class="btn btn-sm btn-outline-pink" style="width:100%; justify-content:center; margin-top:auto;" onclick="App.openEditCustomerModal(${c.id})">
-            ✏️ Completar / Editar datos
-          </button>
+          <div class="clienta-actions-row">
+            <button type="button" class="btn btn-sm btn-outline-pink" onclick="App.openEditCustomerModal(${c.id})">
+              ✏️ Editar datos
+            </button>
+            ${quickBuyer ? `<button type="button" class="btn-another-item" onclick="App.startAddingForBuyer('${this.encodeArg(quickBuyer)}')">+ Anotar prenda</button>` : ''}
+          </div>
         </div>
       `;
     }).join('');

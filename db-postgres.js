@@ -1235,6 +1235,50 @@ async function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
   }
 }
 
+async function paySalesBatch(saleIds, actor = null) {
+  const cleanIds = Array.isArray(saleIds)
+    ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
+    : [];
+  if (cleanIds.length === 0) {
+    const err = new Error('No se indicaron prendas para cobrar.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const nowIso = new Date().toISOString();
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const updatedRes = await client.query(`
+      UPDATE sales
+      SET workflow_status = 'para_despachar',
+          payment_status = 'pagado',
+          amount_paid = total_amount,
+          paid_by_id = $1,
+          paid_by_name = $2,
+          paid_at = $3
+      WHERE id = ANY($4::int[]) AND COALESCE(workflow_status, 'reservada') = 'reservada'
+      RETURNING id, item_code, customer_id, total_amount::float as total_amount
+    `, [actor ? actor.id : null, actor ? actor.display_name : null, nowIso, cleanIds]);
+
+    if (updatedRes.rows.length > 0) {
+      const targetIds = updatedRes.rows.map(r => r.id);
+      await client.query(`
+        UPDATE garments SET status = 'vendido'
+        WHERE id IN (SELECT garment_id FROM sale_items WHERE sale_id = ANY($1::int[]))
+      `, [targetIds]);
+    }
+
+    await client.query('COMMIT');
+    return updatedRes.rows;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
 async function shipSalesBatch(saleIds, actor = null) {
   const cleanIds = Array.isArray(saleIds)
     ? [...new Set(saleIds.map(v => parseInt(v, 10)).filter(n => Number.isInteger(n) && n > 0))]
@@ -1605,6 +1649,7 @@ module.exports = {
   createSale,
   updateSaleDetails,
   updateSaleWorkflowStatus,
+  paySalesBatch,
   shipSalesBatch,
   updateSalePayment,
   getAllExpenses,
