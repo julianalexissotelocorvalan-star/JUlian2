@@ -117,15 +117,22 @@ function initDatabase() {
 // ------------------------------------------------------------------------------
 // CONSULTAS DE MÉTRICAS Y GRÁFICOS FINANCIEROS (DASHBOARD / CONTROL)
 // ------------------------------------------------------------------------------
+function normalizeTikTok(value) {
+  const clean = String(value || '').trim();
+  if (!clean) return '';
+  const bare = clean.replace(/^@+/, '').trim();
+  return bare ? `@${bare}` : '';
+}
+
 function getDashboardMetrics() {
   // 1. Ventas Totales y recaudación (excluyendo bajas)
   const salesSummary = db.prepare(`
     SELECT 
-      SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN 1 ELSE 0 END) as total_sales_count,
-      SUM(CASE WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN 1 ELSE 0 END) as reserved_sales_count,
-      SUM(CASE WHEN workflow_status = 'para_despachar' THEN 1 ELSE 0 END) as to_ship_sales_count,
-      SUM(CASE WHEN workflow_status = 'entregada' THEN 1 ELSE 0 END) as delivered_sales_count,
-      SUM(CASE WHEN workflow_status = 'baja' THEN 1 ELSE 0 END) as cancelled_sales_count,
+      COALESCE(SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN 1 ELSE 0 END), 0) as total_sales_count,
+      COALESCE(SUM(CASE WHEN COALESCE(workflow_status, 'reservada') = 'reservada' THEN 1 ELSE 0 END), 0) as reserved_sales_count,
+      COALESCE(SUM(CASE WHEN workflow_status = 'para_despachar' THEN 1 ELSE 0 END), 0) as to_ship_sales_count,
+      COALESCE(SUM(CASE WHEN workflow_status = 'entregada' THEN 1 ELSE 0 END), 0) as delivered_sales_count,
+      COALESCE(SUM(CASE WHEN workflow_status = 'baja' THEN 1 ELSE 0 END), 0) as cancelled_sales_count,
       COALESCE(SUM(CASE WHEN COALESCE(workflow_status, 'reservada') <> 'baja' THEN total_amount ELSE 0 END), 0) as total_revenue,
       COALESCE(SUM(CASE
         WHEN workflow_status IN ('para_despachar', 'entregada') THEN total_amount
@@ -139,17 +146,7 @@ function getDashboardMetrics() {
     FROM sales
   `).get();
 
-  // 2. Costo de mercancía vendida (COGS excluyendo bajas)
-  const cogsSummary = db.prepare(`
-    SELECT 
-      COALESCE(SUM(si.unit_cost), 0) as cost_of_goods_sold,
-      COALESCE(SUM(si.profit), 0) as gross_profit
-    FROM sale_items si
-    JOIN sales s ON si.sale_id = s.id
-    WHERE COALESCE(s.workflow_status, 'reservada') <> 'baja'
-  `).get();
-
-  // 3. Inversión Total en Fardos (Costos de compra + flete + aduana + acondicionamiento)
+  // 2. Inversión Total en Fardos
   const balesCostSummary = db.prepare(`
     SELECT 
       COALESCE(SUM(purchase_cost), 0) as total_purchase,
@@ -158,53 +155,11 @@ function getDashboardMetrics() {
       COALESCE(SUM(other_expenses), 0) as total_conditioning,
       COALESCE(SUM(purchase_cost + shipping_cost + customs_cost + other_expenses), 0) as total_bales_invested,
       COUNT(*) as total_bales_count,
-      SUM(CASE WHEN status = 'abierto_activo' THEN 1 ELSE 0 END) as active_bales_count
+      COALESCE(SUM(CASE WHEN status = 'abierto_activo' THEN 1 ELSE 0 END), 0) as active_bales_count
     FROM bales
   `).get();
 
-  // 4. Gastos operativos generales
-  const expensesSummary = db.prepare(`
-    SELECT COALESCE(SUM(amount), 0) as total_operating_expenses
-    FROM expenses
-  `).get();
-
-  // 5. Inventario de prendas
-  const inventorySummary = db.prepare(`
-    SELECT 
-      COUNT(*) as total_garments,
-      SUM(CASE WHEN status = 'disponible' THEN 1 ELSE 0 END) as available_count,
-      SUM(CASE WHEN status = 'reservado' THEN 1 ELSE 0 END) as reserved_count,
-      SUM(CASE WHEN status = 'vendido' THEN 1 ELSE 0 END) as sold_count,
-      SUM(CASE WHEN status = 'descarte_merma' THEN 1 ELSE 0 END) as waste_count,
-      COALESCE(SUM(CASE WHEN status = 'disponible' THEN sale_price ELSE 0 END), 0) as potential_inventory_revenue,
-      COALESCE(SUM(CASE WHEN status = 'disponible' THEN cost_price ELSE 0 END), 0) as inventory_cost_valuation
-    FROM garments
-  `).get();
-
-  // Cálculos financieros globales
-  const totalRevenue = salesSummary.total_revenue;
-  const costOfSold = cogsSummary.cost_of_goods_sold;
-  const operatingExpenses = expensesSummary.total_operating_expenses;
-  const netProfitOnSold = (totalRevenue - costOfSold) - operatingExpenses;
-  const grossProfitMargin = totalRevenue > 0 ? ((totalRevenue - costOfSold) / totalRevenue) * 100 : 0;
-  const netMargin = totalRevenue > 0 ? (netProfitOnSold / totalRevenue) * 100 : 0;
-
-  // 6. Evolución de Ventas vs Costo por Fecha
-  const salesTimeline = db.prepare(`
-    SELECT 
-      substr(s.sale_date, 1, 10) as date,
-      COUNT(DISTINCT s.id) as sales_count,
-      ROUND(SUM(s.total_amount), 2) as revenue,
-      ROUND(SUM(si.unit_cost), 2) as cost,
-      ROUND(SUM(s.total_amount) - SUM(si.unit_cost), 2) as profit
-    FROM sales s
-    LEFT JOIN sale_items si ON s.id = si.sale_id
-    GROUP BY substr(s.sale_date, 1, 10)
-    ORDER BY date ASC
-    LIMIT 15
-  `).all();
-
-  // 7. Rendimiento y Rentabilidad por Fardo (ROI)
+  // 3. Rendimiento y Rentabilidad por Fardo (solo ventas cobradas, excluyendo bajas)
   const balePerformance = db.prepare(`
     SELECT 
       b.id,
@@ -218,8 +173,7 @@ function getDashboardMetrics() {
       COUNT(DISTINCT CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN g.id END) as reserved_pieces,
       COUNT(DISTINCT CASE WHEN g.status = 'disponible' THEN g.id END) as available_pieces,
       COALESCE(ROUND(SUM(CASE WHEN s.workflow_status IN ('para_despachar', 'entregada') THEN si.unit_price ELSE 0 END), 2), 0) as recovered_revenue,
-      COALESCE(ROUND(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN si.unit_price ELSE 0 END), 2), 0) as reserved_revenue,
-      COALESCE(ROUND(SUM(CASE WHEN g.status = 'disponible' THEN g.sale_price ELSE 0 END), 2), 0) as remaining_potential_revenue
+      COALESCE(ROUND(SUM(CASE WHEN COALESCE(s.workflow_status, 'reservada') = 'reservada' AND s.id IS NOT NULL THEN si.unit_price ELSE 0 END), 2), 0) as reserved_revenue
     FROM bales b
     LEFT JOIN garments g ON b.id = g.bale_id
     LEFT JOIN sale_items si ON g.id = si.garment_id
@@ -248,75 +202,35 @@ function getDashboardMetrics() {
     };
   });
 
-  // 8. Ventas por Categoría de Prendas
-  const salesByCategory = db.prepare(`
-    SELECT 
-      g.category,
-      COUNT(si.id) as count,
-      ROUND(SUM(si.unit_price), 2) as revenue,
-      ROUND(SUM(si.profit), 2) as profit
-    FROM sale_items si
-    JOIN garments g ON si.garment_id = g.id
-    GROUP BY g.category
-    ORDER BY revenue DESC
-  `).all();
-
-  // 9. Desglose de Gastos y Costos Totales de Fardos
-  const costBreakdown = {
-    purchase: balesCostSummary.total_purchase,
-    shipping: balesCostSummary.total_shipping,
-    customs: balesCostSummary.total_customs,
-    conditioning: balesCostSummary.total_conditioning,
-    operating_expenses: expensesSummary.total_operating_expenses
-  };
-
-  // 10. Últimas Ventas
-  const recentSales = db.prepare(`
-    SELECT 
-      s.id,
-      s.invoice_code,
-      s.sale_date,
-      s.total_amount,
-      s.amount_paid,
-      s.payment_status,
-      s.payment_method,
-      c.name as customer_name,
-      c.instagram as customer_instagram
-    FROM sales s
-    LEFT JOIN customers c ON s.customer_id = c.id
-    ORDER BY s.id DESC
-    LIMIT 5
-  `).all();
+  const totalRevenue = Number(salesSummary.total_revenue || 0);
+  const totalCollected = Number(salesSummary.total_collected || 0);
+  const pendingReceivables = Number(salesSummary.pending_receivables || 0);
+  const totalBalesInvested = Number(balesCostSummary.total_bales_invested || 0);
 
   return {
     summary: {
       totalRevenue: Number(totalRevenue.toFixed(2)),
-      totalCollected: Number(salesSummary.total_collected.toFixed(2)),
-      pendingReceivables: Number(salesSummary.pending_receivables.toFixed(2)),
-      costOfSold: Number(costOfSold.toFixed(2)),
-      totalBalesInvested: Number(balesCostSummary.total_bales_invested.toFixed(2)),
-      realNetProfit: Number((salesSummary.total_collected - balesCostSummary.total_bales_invested).toFixed(2)),
-      reservedSalesCount: salesSummary.reserved_sales_count || 0,
-      toShipSalesCount: salesSummary.to_ship_sales_count || 0,
-      deliveredSalesCount: salesSummary.delivered_sales_count || 0,
-      cancelledSalesCount: salesSummary.cancelled_sales_count || 0,
-      operatingExpenses: Number(operatingExpenses.toFixed(2)),
-      netProfitOnSold: Number(netProfitOnSold.toFixed(2)),
-      grossProfitMargin: Number(grossProfitMargin.toFixed(1)),
-      netMargin: Number(netMargin.toFixed(1)),
-      totalBalesCount: balesCostSummary.total_bales_count || 0,
-      activeBalesCount: balesCostSummary.active_bales_count || 0,
-      totalGarments: inventorySummary.total_garments || 0,
-      availableCount: inventorySummary.available_count || 0,
-      soldCount: inventorySummary.sold_count || 0,
-      reservedCount: inventorySummary.reserved_count || 0,
-      potentialInventoryRevenue: Number((inventorySummary.potential_inventory_revenue || 0).toFixed(2))
+      totalCollected: Number(totalCollected.toFixed(2)),
+      pendingReceivables: Number(pendingReceivables.toFixed(2)),
+      totalBalesInvested: Number(totalBalesInvested.toFixed(2)),
+      realNetProfit: Number((totalCollected - totalBalesInvested).toFixed(2)),
+      reservedSalesCount: Number(salesSummary.reserved_sales_count || 0),
+      toShipSalesCount: Number(salesSummary.to_ship_sales_count || 0),
+      deliveredSalesCount: Number(salesSummary.delivered_sales_count || 0),
+      cancelledSalesCount: Number(salesSummary.cancelled_sales_count || 0),
+      totalBalesCount: Number(balesCostSummary.total_bales_count || 0),
+      activeBalesCount: Number(balesCostSummary.active_bales_count || 0)
     },
-    salesTimeline,
+    salesTimeline: [],
     balePerformance,
-    salesByCategory,
-    costBreakdown,
-    recentSales
+    salesByCategory: [],
+    costBreakdown: {
+      purchase: Number(balesCostSummary.total_purchase || 0),
+      shipping: Number(balesCostSummary.total_shipping || 0),
+      customs: Number(balesCostSummary.total_customs || 0),
+      conditioning: Number(balesCostSummary.total_conditioning || 0)
+    },
+    recentSales: []
   };
 }
 
@@ -331,7 +245,7 @@ function getAllBales() {
       (SELECT COUNT(*) FROM garments g WHERE g.bale_id = b.id) as garments_count,
       (SELECT COUNT(*) FROM garments g WHERE g.bale_id = b.id AND g.status = 'disponible') as garments_available,
       (SELECT COUNT(*) FROM garments g WHERE g.bale_id = b.id AND g.status = 'vendido') as garments_sold,
-      (SELECT COALESCE(SUM(si.unit_price), 0) FROM garments g JOIN sale_items si ON g.id = si.garment_id WHERE g.bale_id = b.id) as total_recovered
+      (SELECT COALESCE(SUM(si.unit_price), 0) FROM garments g JOIN sale_items si ON g.id = si.garment_id JOIN sales s ON si.sale_id = s.id WHERE g.bale_id = b.id AND s.workflow_status IN ('para_despachar', 'entregada')) as total_recovered
     FROM bales b
     ORDER BY b.id DESC
   `).all();
@@ -592,14 +506,20 @@ function getAllCustomers() {
 }
 
 function createCustomer(data, actor = null) {
+  const cleanName = String(data.name || '').trim();
+  if (!cleanName) {
+    const err = new Error('Ingresá el nombre de la clienta.');
+    err.statusCode = 400;
+    throw err;
+  }
   const nowIso = new Date().toISOString();
   const stmt = db.prepare(`
     INSERT INTO customers (name, tiktok, phone, email, instagram, city, address, shipping_method, notes, updated_by_id, updated_by_name, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
-    String(data.name || '').trim(),
-    String(data.tiktok || '').trim(),
+    cleanName,
+    normalizeTikTok(data.tiktok),
     String(data.phone || '').trim(),
     String(data.email || '').trim(),
     String(data.instagram || '').trim(),
@@ -617,6 +537,12 @@ function createCustomer(data, actor = null) {
 function updateCustomer(id, data = {}, actor = null) {
   const existing = getCustomerById(id);
   if (!existing) return null;
+  const nextName = data.name !== undefined ? String(data.name || '').trim() : existing.name;
+  if (!nextName) {
+    const err = new Error('El nombre de la clienta no puede estar vacío.');
+    err.statusCode = 400;
+    throw err;
+  }
   const nowIso = new Date().toISOString();
 
   db.prepare(`
@@ -625,8 +551,8 @@ function updateCustomer(id, data = {}, actor = null) {
         updated_by_id = ?, updated_by_name = ?, updated_at = ?
     WHERE id = ?
   `).run(
-    data.name !== undefined ? String(data.name || '').trim() : existing.name,
-    data.tiktok !== undefined ? String(data.tiktok || '').trim() : (existing.tiktok || ''),
+    nextName,
+    data.tiktok !== undefined ? normalizeTikTok(data.tiktok) : normalizeTikTok(existing.tiktok),
     data.phone !== undefined ? String(data.phone || '').trim() : (existing.phone || ''),
     data.email !== undefined ? String(data.email || '').trim() : (existing.email || ''),
     data.instagram !== undefined ? String(data.instagram || '').trim() : (existing.instagram || ''),
@@ -646,8 +572,75 @@ function getCustomerById(id) {
   return db.prepare('SELECT * FROM customers WHERE id = ?').get(id) || null;
 }
 
+function countCustomerSales(id) {
+  const row = db.prepare('SELECT COUNT(*) AS count FROM sales WHERE customer_id = ?').get(id);
+  return Number(row ? row.count : 0);
+}
+
 function deleteCustomer(id) {
   return db.prepare('DELETE FROM customers WHERE id = ?').run(id);
+}
+
+function mergeCustomers(sourceId, targetId, actor = null) {
+  const srcId = parseInt(sourceId, 10);
+  const tgtId = parseInt(targetId, 10);
+  if (!Number.isInteger(srcId) || srcId <= 0 || !Number.isInteger(tgtId) || tgtId <= 0 || srcId === tgtId) {
+    const err = new Error('Elegí dos clientas distintas para unificar.');
+    err.statusCode = 400;
+    throw err;
+  }
+
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const source = db.prepare('SELECT * FROM customers WHERE id = ?').get(srcId);
+    const target = db.prepare('SELECT * FROM customers WHERE id = ?').get(tgtId);
+    if (!source || !target) {
+      const err = new Error('No se encontró una de las clientas seleccionadas.');
+      err.statusCode = 404;
+      throw err;
+    }
+
+    const salesCountRow = db.prepare('SELECT COUNT(*) AS count FROM sales WHERE customer_id = ?').get(srcId);
+    const movedSalesCount = Number(salesCountRow ? salesCountRow.count : 0);
+    db.prepare('UPDATE sales SET customer_id = ? WHERE customer_id = ?').run(tgtId, srcId);
+
+    const pick = (a, b) => (String(a || '').trim() ? String(a).trim() : String(b || '').trim());
+    const tNotes = String(target.notes || '').trim();
+    const sNotes = String(source.notes || '').trim();
+    const mergedNotes = tNotes && sNotes && tNotes.toLowerCase() !== sNotes.toLowerCase()
+      ? `${tNotes} | ${sNotes}`
+      : pick(tNotes, sNotes);
+
+    const nowIso = new Date().toISOString();
+    db.prepare(`
+      UPDATE customers
+      SET tiktok = ?, phone = ?, email = ?, instagram = ?, city = ?, address = ?, shipping_method = ?, notes = ?,
+          updated_by_id = ?, updated_by_name = ?, updated_at = ?
+      WHERE id = ?
+    `).run(
+      normalizeTikTok(pick(target.tiktok, source.tiktok)),
+      pick(target.phone, source.phone),
+      pick(target.email, source.email),
+      pick(target.instagram, source.instagram),
+      pick(target.city, source.city),
+      pick(target.address, source.address),
+      pick(target.shipping_method, source.shipping_method),
+      mergedNotes,
+      actor ? actor.id : target.updated_by_id,
+      actor ? actor.display_name : target.updated_by_name,
+      nowIso,
+      tgtId
+    );
+
+    db.prepare('DELETE FROM customers WHERE id = ?').run(srcId);
+    const updatedTarget = db.prepare('SELECT * FROM customers WHERE id = ?').get(tgtId);
+
+    db.exec('COMMIT');
+    return { target: updatedTarget, movedSalesCount, mergedSourceName: source.name };
+  } catch (err) {
+    try { db.exec('ROLLBACK'); } catch (_) {}
+    throw err;
+  }
 }
 
 // ------------------------------------------------------------------------------
@@ -657,18 +650,35 @@ function resolveOrCreateCustomerSqlite(buyerName, actor = null) {
   const cleanBuyer = String(buyerName || '').trim();
   if (!cleanBuyer) return null;
 
-  const bare = cleanBuyer.replace(/^@+/, '').toLowerCase();
-  const withAt = `@${bare}`;
+  const bare = cleanBuyer.replace(/^@+/, '').trim().toLowerCase();
+  const withAt = bare ? `@${bare}` : cleanBuyer.toLowerCase();
 
   const existingCust = db.prepare(`
-    SELECT id FROM customers
+    SELECT id, tiktok FROM customers
     WHERE LOWER(name) = LOWER(?)
+       OR LOWER(name) = ?
+       OR LOWER(name) = ?
        OR (tiktok IS NOT NULL AND tiktok <> '' AND (LOWER(tiktok) = LOWER(?) OR LOWER(tiktok) = ? OR LOWER(tiktok) = ?))
        OR (instagram IS NOT NULL AND instagram <> '' AND (LOWER(instagram) = LOWER(?) OR LOWER(instagram) = ? OR LOWER(instagram) = ?))
     LIMIT 1
-  `).get(cleanBuyer, cleanBuyer, bare, withAt, cleanBuyer, bare, withAt);
+  `).get(cleanBuyer, bare, withAt, cleanBuyer, bare, withAt, cleanBuyer, bare, withAt);
 
-  if (existingCust) return existingCust.id;
+  if (existingCust) {
+    if (cleanBuyer.startsWith('@') && !String(existingCust.tiktok || '').trim()) {
+      db.prepare(`
+        UPDATE customers
+        SET tiktok = ?, updated_by_id = COALESCE(?, updated_by_id), updated_by_name = COALESCE(?, updated_by_name), updated_at = ?
+        WHERE id = ?
+      `).run(
+        normalizeTikTok(cleanBuyer),
+        actor ? actor.id : null,
+        actor ? actor.display_name : null,
+        new Date().toISOString(),
+        existingCust.id
+      );
+    }
+    return existingCust.id;
+  }
 
   const isHandle = cleanBuyer.startsWith('@');
   const newCustRes = db.prepare(`
@@ -676,7 +686,7 @@ function resolveOrCreateCustomerSqlite(buyerName, actor = null) {
     VALUES (?, ?, '', '', '', '', '', '', '', ?, ?, ?)
   `).run(
     cleanBuyer,
-    isHandle ? cleanBuyer : '',
+    isHandle ? normalizeTikTok(cleanBuyer) : '',
     actor ? actor.id : null,
     actor ? actor.display_name : null,
     new Date().toISOString()
@@ -764,7 +774,7 @@ function createSale(data, actor = null) {
       err.statusCode = 400;
       throw err;
     }
-    if (Number.isNaN(price) || price < 0) {
+    if (!Number.isFinite(price) || price < 0) {
       const err = new Error('Ingresá un precio válido.');
       err.statusCode = 400;
       throw err;
@@ -812,9 +822,9 @@ function createSale(data, actor = null) {
           invoice_code, item_code, customer_id, sale_date, subtotal, discount, total_amount,
           workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
           created_by_id, created_by_name,
-          paid_by_id, paid_by_name, paid_at
+          paid_by_id, paid_by_name, paid_at, created_at
         )
-        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'Pendiente', ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, 'Pendiente', ?, ?, ?, ?, ?, ?, ?)
       `).run(
         invoiceCode,
         cleanCode,
@@ -831,7 +841,8 @@ function createSale(data, actor = null) {
         actor ? actor.display_name : null,
         paidNow && actor ? actor.id : null,
         paidNow && actor ? actor.display_name : null,
-        paidNow ? nowIso : null
+        paidNow ? nowIso : null,
+        nowIso
       );
       const saleId = Number(sRes.lastInsertRowid);
 
@@ -863,7 +874,7 @@ function createSale(data, actor = null) {
       const name = String(rawItem.name || '').trim();
       const price = Number(rawItem.price);
       const quantity = parseInt(rawItem.quantity || 1, 10);
-      if (!name || Number.isNaN(price) || price < 0 || Number.isNaN(quantity) || quantity < 1) {
+      if (!name || !Number.isFinite(price) || price < 0 || Number.isNaN(quantity) || quantity < 1) {
         const err = new Error('Revisá el nombre, precio y cantidad del ítem rápido');
         err.statusCode = 400;
         throw err;
@@ -989,9 +1000,9 @@ function createSale(data, actor = null) {
         invoice_code, item_code, customer_id, sale_date, subtotal, discount, total_amount,
         workflow_status, payment_status, amount_paid, payment_method, delivery_status, notes,
         created_by_id, created_by_name,
-        paid_by_id, paid_by_name, paid_at
+        paid_by_id, paid_by_name, paid_at, created_at
       )
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
 
     const saleResult = insertSaleStmt.run(
@@ -1012,7 +1023,8 @@ function createSale(data, actor = null) {
       actor ? actor.display_name : null,
       isPaid && actor ? actor.id : null,
       isPaid && actor ? actor.display_name : null,
-      isPaid ? nowIso : null
+      isPaid ? nowIso : null,
+      nowIso
     );
 
     const saleId = Number(saleResult.lastInsertRowid);
@@ -1061,7 +1073,7 @@ function updateSaleDetails(saleId, data = {}, actor = null) {
       ? Number(data.price)
       : Number(existing.total_amount);
 
-    if (Number.isNaN(nextPrice) || nextPrice < 0) {
+    if (!Number.isFinite(nextPrice) || nextPrice < 0) {
       const err = new Error('Ingresá un precio válido.');
       err.statusCode = 400;
       throw err;
@@ -1081,7 +1093,7 @@ function updateSaleDetails(saleId, data = {}, actor = null) {
 
     db.prepare(`
       UPDATE sales
-      SET item_code = ?, customer_id = ?, subtotal = ?, total_amount = ?, amount_paid = ?, notes = ?
+      SET item_code = ?, customer_id = ?, subtotal = ?, discount = 0, total_amount = ?, amount_paid = ?, notes = ?
       WHERE id = ?
     `).run(nextCode, nextCustomerId, nextPrice, nextPrice, nextAmountPaid, nextDesc, saleId);
 
@@ -1142,9 +1154,16 @@ function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
         SET workflow_status = 'para_despachar',
             payment_status = 'pagado',
             amount_paid = total_amount,
-            paid_by_id = COALESCE(?, paid_by_id),
-            paid_by_name = COALESCE(?, paid_by_name),
-            paid_at = COALESCE(paid_at, ?)
+            delivery_status = 'Pendiente',
+            paid_by_id = COALESCE(paid_by_id, ?),
+            paid_by_name = COALESCE(paid_by_name, ?),
+            paid_at = COALESCE(paid_at, ?),
+            shipped_by_id = NULL,
+            shipped_by_name = NULL,
+            shipped_at = NULL,
+            cancelled_by_id = NULL,
+            cancelled_by_name = NULL,
+            cancelled_at = NULL
         WHERE id = ?
       `).run(actorId, actorName, nowIso, saleId);
       db.prepare(`
@@ -1163,7 +1182,10 @@ function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
             paid_at = COALESCE(paid_at, ?),
             shipped_by_id = ?,
             shipped_by_name = ?,
-            shipped_at = ?
+            shipped_at = ?,
+            cancelled_by_id = NULL,
+            cancelled_by_name = NULL,
+            cancelled_at = NULL
         WHERE id = ?
       `).run(actorId, actorName, nowIso, actorId, actorName, nowIso, saleId);
       db.prepare(`
@@ -1176,6 +1198,13 @@ function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
         SET workflow_status = 'baja',
             payment_status = 'baja',
             amount_paid = 0,
+            delivery_status = 'Pendiente',
+            paid_by_id = NULL,
+            paid_by_name = NULL,
+            paid_at = NULL,
+            shipped_by_id = NULL,
+            shipped_by_name = NULL,
+            shipped_at = NULL,
             cancelled_by_id = ?,
             cancelled_by_name = ?,
             cancelled_at = ?
@@ -1191,7 +1220,16 @@ function updateSaleWorkflowStatus(saleId, nextStatus, actor = null) {
         SET workflow_status = 'reservada',
             payment_status = 'pendiente',
             amount_paid = 0,
-            delivery_status = 'Pendiente'
+            delivery_status = 'Pendiente',
+            paid_by_id = NULL,
+            paid_by_name = NULL,
+            paid_at = NULL,
+            shipped_by_id = NULL,
+            shipped_by_name = NULL,
+            shipped_at = NULL,
+            cancelled_by_id = NULL,
+            cancelled_by_name = NULL,
+            cancelled_at = NULL
         WHERE id = ?
       `).run(saleId);
       db.prepare(`
@@ -1562,32 +1600,11 @@ function getActivityLogs(filters = {}) {
   sql += ` ORDER BY created_at DESC, id DESC LIMIT ?`;
 
   const logs = db.prepare(sql).all(...params);
-  const totalActions = db.prepare('SELECT COUNT(*) AS count FROM activity_logs').get().count;
-  const activeUsers = db.prepare('SELECT COUNT(*) AS count FROM users WHERE active = 1').get().count;
-  const topUser = db.prepare(`
-    SELECT display_name, COUNT(*) AS count
-    FROM activity_logs
-    GROUP BY user_id, username, display_name
-    ORDER BY count DESC, display_name ASC
-    LIMIT 1
-  `).get() || null;
-
-  const todayKey = getArgentinaDateKey(new Date());
-  const allDates = db.prepare('SELECT created_at FROM activity_logs').all();
-  let todayActions = 0;
-  for (const row of allDates) {
-    if (getArgentinaDateKey(row.created_at) === todayKey) {
-      todayActions += 1;
-    }
-  }
 
   return {
     logs,
     summary: {
-      totalActions,
-      todayActions,
-      activeUsers,
-      topUser
+      totalActions: logs.length
     }
   };
 }
@@ -1610,8 +1627,10 @@ module.exports = {
   deleteGarment,
   getAllCustomers,
   getCustomerById,
+  countCustomerSales,
   createCustomer,
   updateCustomer,
+  mergeCustomers,
   deleteCustomer,
   getAllSales,
   getSaleById,

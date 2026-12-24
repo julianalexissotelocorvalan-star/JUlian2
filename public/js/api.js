@@ -36,6 +36,9 @@ const API = {
 
       return json;
     } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw err;
+      }
       console.error(`Error en API [${endpoint}]:`, err);
       throw err;
     }
@@ -168,6 +171,13 @@ const API = {
     });
   },
 
+  async mergeCustomers(sourceId, targetId) {
+    return this.request('/customers/merge', {
+      method: 'POST',
+      body: JSON.stringify({ source_id: sourceId, target_id: targetId })
+    });
+  },
+
   // 5. VENTAS
   async getSales() {
     return this.request('/sales');
@@ -262,7 +272,7 @@ const API = {
     });
   },
 
-  async getActivity(filters = {}) {
+  async getActivity(filters = {}, signal = null) {
     const query = new URLSearchParams();
     if (filters.user_id) query.append('user_id', filters.user_id);
     if (filters.entity_type) query.append('entity_type', filters.entity_type);
@@ -271,6 +281,6 @@ const API = {
     if (filters.limit) query.append('limit', filters.limit);
 
     const qs = query.toString() ? `?${query.toString()}` : '';
-    return this.request(`/activity${qs}`);
+    return this.request(`/activity${qs}`, signal ? { signal } : {});
   }
 };

@@ -15,11 +15,20 @@ const App = {
   allUsersCache: [],
 
   // Filtros de vistas
-  opsTab: 'reservada', // 'reservada' | 'para_despachar' | 'entregada'
+  opsTab: 'reservada', // 'reservada' | 'para_despachar' | 'entregada' | 'baja'
   opsSearch: '',
   clientasSearch: '',
   controlTab: 'actividad', // 'actividad' | 'fardos' | 'equipo'
   activityUserFilter: '',
+
+  // Sincronización multiusuario y control de concurrencia en UI
+  lastSyncAt: 0,
+  isRefreshing: false,
+  showAllTodaySales: false,
+  activitySearchTimer: null,
+  activityAbortController: null,
+  activityReqSeq: 0,
+  pendingActionKeys: new Set(),
 
   async init() {
     this.bindEvents();
@@ -105,6 +114,48 @@ const App = {
 
   getSaleCode(sale) {
     return sale.item_code || sale.invoice_code || `#${sale.id}`;
+  },
+
+  buildWhatsAppUrl(rawPhone, text = '') {
+    let digits = String(rawPhone || '').replace(/\D+/g, '');
+    if (!digits) return '';
+
+    // Quitar prefijo internacional 00
+    if (digits.startsWith('00')) digits = digits.slice(2);
+
+    if (digits.startsWith('549')) {
+      if (digits.length < 12) return '';
+    } else if (digits.startsWith('54')) {
+      let rest = digits.slice(2);
+      if (rest.startsWith('0')) rest = rest.slice(1);
+      if (!rest.startsWith('9')) {
+        rest = this._stripArgMobile15(rest);
+        digits = `549${rest}`;
+      } else {
+        digits = `54${rest}`;
+      }
+    } else {
+      if (digits.startsWith('0')) digits = digits.slice(1);
+      digits = this._stripArgMobile15(digits);
+      if (digits.length === 10) {
+        digits = `549${digits}`;
+      } else if (digits.length < 10) {
+        return '';
+      }
+    }
+
+    const base = `https://wa.me/${digits}`;
+    return text ? `${base}?text=${encodeURIComponent(text)}` : base;
+  },
+
+  _stripArgMobile15(rest) {
+    // Quitar el "15" local después del código de área (2, 3 o 4 dígitos) cuando el total es 12 dígitos
+    if (rest.length === 12) {
+      if (rest.startsWith('1115')) return `11${rest.slice(4)}`;
+      if (rest.slice(3, 5) === '15') return `${rest.slice(0, 3)}${rest.slice(5)}`;
+      if (rest.slice(4, 6) === '15') return `${rest.slice(0, 4)}${rest.slice(6)}`;
+    }
+    return rest;
   },
 
   getBuyerDisplay(sale) {
@@ -224,6 +275,9 @@ const App = {
     this.currentUser = user;
     this.controlTab = 'actividad';
     this.activityUserFilter = '';
+    this.lastSyncAt = 0;
+    this.showAllTodaySales = false;
+    this.pendingActionKeys.clear();
 
     const screen = document.getElementById('auth-screen');
     if (screen) screen.style.display = 'none';
@@ -365,6 +419,19 @@ const App = {
     document.addEventListener('keydown', e => {
       if (e.key === 'Escape') this.closeAllModals();
     });
+
+    // Sincronización automática al volver a la pestaña/app desde el celular
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && this.currentUser && Date.now() - this.lastSyncAt > 8000) {
+        this.refreshBusinessData({ silent: true });
+      }
+    });
+
+    window.addEventListener('focus', () => {
+      if (this.currentUser && Date.now() - this.lastSyncAt > 8000) {
+        this.refreshBusinessData({ silent: true });
+      }
+    });
   },
 
   async switchTab(tabName) {
@@ -397,25 +464,54 @@ const App = {
     } else if (tabName === 'control') {
       await this.renderControl();
     }
+
+    if (this.currentUser && Date.now() - this.lastSyncAt > 4000) {
+      this.refreshBusinessData({ silent: true });
+    }
+  },
+
+  async manualSync() {
+    if (!this.currentUser || this.isRefreshing) return;
+    const btn = document.getElementById('btn-sync-data');
+    if (btn) btn.classList.add('is-spinning');
+    try {
+      await this.refreshBusinessData({ silent: false });
+      this.toast('Datos actualizados');
+    } finally {
+      if (btn) setTimeout(() => btn.classList.remove('is-spinning'), 300);
+    }
   },
 
   // ----------------------------------------------------------------------------
   // SINCRONIZACIÓN REACTIVA
   // ----------------------------------------------------------------------------
-  async refreshBusinessData() {
-    if (!this.currentUser) return;
+  async refreshBusinessData({ silent = false } = {}) {
+    if (!this.currentUser || this.isRefreshing) return;
+    this.isRefreshing = true;
     try {
-      const [metricsRes, balesRes, salesRes, customersRes] = await Promise.all([
-        API.getMetrics(),
+      const isAdmin = this.currentUser.role === 'admin';
+      const requests = [
         API.getBales(),
         API.getSales(),
         API.getCustomers()
-      ]);
+      ];
+      if (isAdmin) {
+        requests.unshift(API.getMetrics());
+      }
 
-      this.metricsData = metricsRes.data;
-      this.bales = balesRes.data || [];
-      this.sales = salesRes.data || [];
-      this.customers = customersRes.data || [];
+      const results = await Promise.all(requests);
+      if (isAdmin) {
+        this.metricsData = results[0].data;
+        this.bales = results[1].data || [];
+        this.sales = results[2].data || [];
+        this.customers = results[3].data || [];
+      } else {
+        this.metricsData = null;
+        this.bales = results[0].data || [];
+        this.sales = results[1].data || [];
+        this.customers = results[2].data || [];
+      }
+      this.lastSyncAt = Date.now();
 
       this.updatePendingBadges();
       this.populateBuyersDatalist();
@@ -423,13 +519,17 @@ const App = {
       this.renderAnotar();
       this.renderOperaciones();
       this.renderClientas();
-      if (this.currentUser.role === 'admin' && this.currentTab === 'control') {
+      if (isAdmin && this.currentTab === 'control') {
         await this.renderControl();
-      } else if (this.currentUser.role === 'admin') {
+      } else if (isAdmin) {
         this.renderControlSummaryAndBales();
       }
     } catch (err) {
-      this.toast('No pudimos actualizar los datos: ' + err.message, 'error');
+      if (!silent) {
+        this.toast('No pudimos actualizar los datos: ' + err.message, 'error');
+      }
+    } finally {
+      this.isRefreshing = false;
     }
   },
 
@@ -458,15 +558,27 @@ const App = {
     const seen = new Set();
     const opts = [];
     for (const c of this.customers) {
-      const val = (c.tiktok || c.name || '').trim();
-      if (!val) continue;
-      const key = val.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        const label = c.tiktok && c.name && c.tiktok.toLowerCase() !== c.name.toLowerCase()
-          ? `${c.tiktok} — ${c.name}`
-          : val;
-        opts.push(`<option value="${this.escapeHtml(val)}">${this.escapeHtml(label)}</option>`);
+      const name = (c.name || '').trim();
+      const tiktok = (c.tiktok || '').trim();
+      const entries = [];
+      if (tiktok) {
+        entries.push({
+          val: tiktok,
+          label: name && name.toLowerCase() !== tiktok.toLowerCase() ? `${tiktok} — ${name}` : tiktok
+        });
+      }
+      if (name && name.toLowerCase() !== tiktok.toLowerCase()) {
+        entries.push({
+          val: name,
+          label: tiktok ? `${name} (${tiktok})` : name
+        });
+      }
+      for (const entry of entries) {
+        const key = entry.val.toLowerCase();
+        if (!seen.has(key)) {
+          seen.add(key);
+          opts.push(`<option value="${this.escapeHtml(entry.val)}">${this.escapeHtml(entry.label)}</option>`);
+        }
       }
     }
     list.innerHTML = opts.join('');
@@ -558,6 +670,20 @@ const App = {
       return;
     }
 
+    // Avisar si el mismo código ya fue anotado hoy (evita duplicados por apuro en el vivo)
+    const todayKey = this.getArgentinaDateKey(new Date());
+    const dupSale = this.sales.find(s =>
+      this.getSaleWorkflowStatus(s) !== 'baja' &&
+      this.getArgentinaDateKey(s.created_at || s.sale_date) === todayKey &&
+      this.getSaleCode(s).toUpperCase() === itemCode
+    );
+    if (dupSale) {
+      const dupBuyer = this.getBuyerDisplay(dupSale);
+      if (!confirm(`El código ${itemCode} ya fue anotado hoy para ${dupBuyer}. ¿Querés anotarlo igual?`)) {
+        return;
+      }
+    }
+
     btn.disabled = true;
     try {
       await API.createSale({
@@ -572,10 +698,10 @@ const App = {
       codeEl.value = '';
       priceEl.value = '';
       descEl.value = '';
+      // Siempre destildar "Ya pagó en el acto" para no cobrar por error la próxima prenda
+      paidEl.checked = false;
       if (!keepBuyer) {
         buyerEl.value = '';
-        baleEl.value = '';
-        paidEl.checked = false;
       }
 
       this.toast(
@@ -590,6 +716,11 @@ const App = {
     } finally {
       btn.disabled = false;
     }
+  },
+
+  toggleShowAllTodaySales() {
+    this.showAllTodaySales = !this.showAllTodaySales;
+    this.renderAnotar();
   },
 
   renderAnotar() {
@@ -639,7 +770,8 @@ const App = {
       return;
     }
 
-    listEl.innerHTML = todaySales.slice(0, 15).map(s => {
+    const visibleSales = this.showAllTodaySales ? todaySales : todaySales.slice(0, 15);
+    const itemsHtml = visibleSales.map(s => {
       const st = this.getSaleWorkflowStatus(s);
       const statusBadge = st === 'entregada'
         ? `<span class="badge badge-green">Enviada</span>`
@@ -669,6 +801,12 @@ const App = {
         </div>
       `;
     }).join('');
+
+    const toggleHtml = todaySales.length > 15
+      ? `<button type="button" class="btn-show-all-today" onclick="App.toggleShowAllTodaySales()">${this.showAllTodaySales ? 'Mostrar menos' : `Ver todas las de hoy (${todaySales.length})`}</button>`
+      : '';
+
+    listEl.innerHTML = itemsHtml + toggleHtml;
   },
 
   openEditSaleModal(saleId) {
@@ -688,6 +826,7 @@ const App = {
 
   async saveSaleEdit(e) {
     e.preventDefault();
+    const btn = document.getElementById('btn-edit-sale-submit');
     const saleId = document.getElementById('edit-sale-id').value;
     const payload = {
       item_code: document.getElementById('edit-sale-code').value.trim().toUpperCase(),
@@ -697,6 +836,7 @@ const App = {
       bale_id: document.getElementById('edit-sale-bale').value ? parseInt(document.getElementById('edit-sale-bale').value, 10) : null
     };
 
+    if (btn) btn.disabled = true;
     try {
       await API.updateSale(saleId, payload);
       this.closeAllModals();
@@ -704,6 +844,8 @@ const App = {
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 
@@ -711,7 +853,7 @@ const App = {
   // 2. COBROS Y ENVÍOS
   // ----------------------------------------------------------------------------
   selectOpsTab(tab) {
-    this.opsTab = ['para_despachar', 'entregada'].includes(tab) ? tab : 'reservada';
+    this.opsTab = ['para_despachar', 'entregada', 'baja'].includes(tab) ? tab : 'reservada';
     this.renderOperaciones();
   },
 
@@ -734,19 +876,23 @@ const App = {
     const reservadas = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'reservada');
     const paraDespachar = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'para_despachar');
     const entregadas = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'entregada');
+    const bajas = this.sales.filter(s => this.getSaleWorkflowStatus(s) === 'baja');
 
     document.getElementById('ops-count-reservada').textContent = String(reservadas.length);
     document.getElementById('ops-count-despachar').textContent = String(paraDespachar.length);
     document.getElementById('ops-count-entregada').textContent = String(entregadas.length);
+    const bajaCountEl = document.getElementById('ops-count-baja');
+    if (bajaCountEl) bajaCountEl.textContent = String(bajas.length);
 
     document.querySelectorAll('.ops-filter-btn').forEach(btn => {
       btn.classList.toggle('active', btn.dataset.opsTab === this.opsTab);
     });
 
     const guides = {
-      reservada: 'Clientas que reservaron y todavía no transfirieron. Cuando paguen, tocá "Ya pagó".',
+      reservada: 'Clientas que reservaron y todavía no transfirieron. Cuando paguen, tocá "Ya pagó" (o ✓ en una sola prenda).',
       para_despachar: 'Ya pagaron, falta armar y enviar el paquete. Agrupamos varias prendas de la misma clienta.',
-      entregada: 'Paquetes ya despachados o entregados, con quién hizo cada paso.'
+      entregada: 'Paquetes ya despachados o entregados, con quién hizo cada paso.',
+      baja: 'Ventas canceladas o dadas de baja. Podés reactivarlas si hubo un error.'
     };
     if (guideEl) guideEl.textContent = guides[this.opsTab];
 
@@ -767,6 +913,7 @@ const App = {
             customerId: s.customer_id || null,
             buyerDisplay: this.getBuyerDisplay(s),
             quickBuyer: (s.customer_tiktok || s.customer_name || '').trim(),
+            phone: s.customer_phone || '',
             sales: []
           });
         }
@@ -796,6 +943,7 @@ const App = {
           `Total: ${this.formatMoney(totalAcc)}`
         ].join('\n');
         const encodedSummary = this.encodeArg(waLines);
+        const waUrl = this.buildWhatsAppUrl(grp.phone, waLines);
 
         const paidBtnText = grp.sales.length > 1
           ? `✅ Ya pagó todo (${this.formatMoney(totalAcc)})`
@@ -817,6 +965,7 @@ const App = {
               ${grp.sales.map(s => {
                 const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
                 const audit = this.buildAuditLine(s, false);
+                const encodedCode = this.encodeArg(this.getSaleCode(s));
                 return `
                   <div class="pack-item-row">
                     <div style="min-width:0;">
@@ -828,8 +977,9 @@ const App = {
                     </div>
                     <div class="pack-item-actions">
                       <strong style="color:var(--primary-pink); margin-right:0.2rem;">${this.formatMoney(s.total_amount)}</strong>
+                      ${grp.sales.length > 1 ? `<button type="button" class="btn-mini-pay" title="Ya pagó solo esta prenda" onclick="App.paySingleSale(${s.id}, '${encodedCode}')">✓</button>` : ''}
                       <button type="button" class="btn-garment-icon" style="width:32px; height:32px; font-size:0.82rem;" title="Corregir prenda" onclick="App.openEditSaleModal(${s.id})">✏️</button>
-                      <button type="button" class="btn-mini-cancel" title="Dar de baja solo esta prenda" onclick="App.cancelSale(${s.id}, '${this.encodeArg(this.getSaleCode(s))}')">✕</button>
+                      <button type="button" class="btn-mini-cancel" title="Dar de baja solo esta prenda" onclick="App.cancelSale(${s.id}, '${encodedCode}')">✕</button>
                     </div>
                   </div>
                 `;
@@ -838,6 +988,7 @@ const App = {
 
             <div class="ops-actions-row">
               <button type="button" class="btn-mark-paid" onclick='App.payPackage(${idsJson}, "${encodedBuyer}")'>${paidBtnText}</button>
+              ${waUrl ? `<a class="btn-wa-summary" href="${this.escapeHtml(waUrl)}" target="_blank" rel="noopener">💬 WhatsApp</a>` : ''}
               <button type="button" class="btn-copy-summary" onclick="App.copyBuyerSummary('${encodedSummary}')">📋 Copiar resumen</button>
               ${grp.quickBuyer ? `<button type="button" class="btn-another-item" style="padding:0.72rem 0.9rem; font-size:0.86rem;" onclick="App.startAddingForBuyer('${encodedQuickBuyer}')">+ Sumar prenda</button>` : ''}
             </div>
@@ -929,6 +1080,7 @@ const App = {
               ${grp.sales.map(s => {
                 const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
                 const audit = this.buildAuditLine(s, false);
+                const encodedCode = this.encodeArg(this.getSaleCode(s));
                 return `
                   <div class="pack-item-row">
                     <div style="min-width:0;">
@@ -940,6 +1092,7 @@ const App = {
                     </div>
                     <div class="pack-item-actions">
                       <strong style="color:var(--primary-pink);">${this.formatMoney(s.total_amount)}</strong>
+                      <button type="button" class="btn-mini-undo" title="Volver a Falta Pagar" onclick="App.revertSaleStatus(${s.id}, 'reservada', '${encodedCode}')">↩️</button>
                       <button type="button" class="btn-garment-icon" style="width:32px; height:32px; font-size:0.82rem;" title="Corregir" onclick="App.openEditSaleModal(${s.id})">✏️</button>
                     </div>
                   </div>
@@ -950,6 +1103,41 @@ const App = {
             <button type="button" class="btn-ship-cta" onclick='App.shipPackage(${idsJson}, "${encodedBuyer}")'>
               🚚 Marcar como enviado${grp.sales.length > 1 ? ` (${grp.sales.length} prendas)` : ''}
             </button>
+          </div>
+        `;
+      }).join('');
+      return;
+    }
+
+    if (this.opsTab === 'baja') {
+      const items = bajas.filter(s => this.matchesOpsSearch(s));
+      if (items.length === 0) {
+        listEl.innerHTML = `<div class="empty-state-card"><div class="empty-state-icon">🗑️</div><h4>No hay ventas dadas de baja</h4><p>Si alguien cancela una prenda, queda guardada acá por si hace falta reactivarla.</p></div>`;
+        return;
+      }
+
+      listEl.innerHTML = items.map(s => {
+        const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+        const encodedCode = this.encodeArg(this.getSaleCode(s));
+        const who = s.cancelled_by_name ? `Dio de baja: ${s.cancelled_by_name}` : 'Dada de baja';
+        const when = s.cancelled_at ? this.formatDateTime(s.cancelled_at) : this.formatDateTime(s.created_at || s.sale_date);
+        return `
+          <div class="pack-card is-cancelled">
+            <div class="pack-header">
+              <div>
+                <div class="live-today-top">
+                  <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
+                  <span class="pack-buyer">${this.escapeHtml(this.getBuyerDisplay(s))}</span>
+                  <span class="badge badge-action-delete">Baja</span>
+                </div>
+                ${desc ? `<div style="font-size:0.86rem; color:var(--text-secondary); margin-top:0.25rem; font-weight:600;">${this.escapeHtml(desc)}</div>` : ''}
+                <div class="audit-meta-line">${this.escapeHtml(who)} • ${this.escapeHtml(when)}</div>
+              </div>
+              <div class="pack-total" style="color:var(--text-muted); text-decoration:line-through;">${this.formatMoney(s.total_amount)}</div>
+            </div>
+            <div class="ops-actions-row">
+              <button type="button" class="btn-reactivate" onclick="App.revertSaleStatus(${s.id}, 'reservada', '${encodedCode}')">♻️ Reactivar en Falta Pagar</button>
+            </div>
           </div>
         `;
       }).join('');
@@ -1004,13 +1192,17 @@ const App = {
           <div class="pack-items-list">
             ${grp.sales.map(s => {
               const desc = s.notes || (s.items_summary && s.items_summary !== `Prenda ${this.getSaleCode(s)}` ? s.items_summary : '');
+              const encodedCode = this.encodeArg(this.getSaleCode(s));
               return `
                 <div class="pack-item-row">
                   <div class="live-today-top">
                     <span class="code-chip-live">${this.escapeHtml(this.getSaleCode(s))}</span>
                     <span style="font-weight:700; font-size:0.9rem;">${this.escapeHtml(desc || 'Prenda del vivo')}</span>
                   </div>
-                  <strong style="color:var(--text-secondary);">${this.formatMoney(s.total_amount)}</strong>
+                  <div class="pack-item-actions">
+                    <strong style="color:var(--text-secondary);">${this.formatMoney(s.total_amount)}</strong>
+                    <button type="button" class="btn-mini-undo" title="Volver a Para Despachar" onclick="App.revertSaleStatus(${s.id}, 'para_despachar', '${encodedCode}')">↩️</button>
+                  </div>
                 </div>
               `;
             }).join('')}
@@ -1023,50 +1215,127 @@ const App = {
   },
 
   async payPackage(saleIds, encodedBuyer) {
+    const key = `pay-pack-${saleIds.join(',')}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
     const buyerLabel = decodeURIComponent(encodedBuyer || '');
     try {
       const res = await API.paySalesBatch(saleIds, buyerLabel);
-      const count = res.data ? res.data.count : saleIds.length;
-      this.toast(count > 1
-        ? `✅ ¡${count} prendas de ${buyerLabel} marcadas como pagadas!`
-        : `✅ ¡Pago registrado! Pasó a Para Despachar`
+      const count = res.data ? Number(res.data.count || 0) : saleIds.length;
+      if (count === 0) {
+        this.toast('Esas prendas ya habían sido actualizadas', 'error');
+      } else {
+        this.toast(count > 1
+          ? `✅ ¡${count} prendas de ${buyerLabel} marcadas como pagadas!`
+          : `✅ ¡Pago registrado! Pasó a Para Despachar`
+        );
+      }
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
+    }
+  },
+
+  async paySingleSale(saleId, encodedCode) {
+    const key = `pay-single-${saleId}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
+    const code = decodeURIComponent(encodedCode || '');
+    try {
+      await API.updateSaleStatus(saleId, 'para_despachar');
+      this.toast(`✅ Prenda ${code} marcada como pagada`);
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
+    }
+  },
+
+  async revertSaleStatus(saleId, targetStatus, encodedCode) {
+    const code = decodeURIComponent(encodedCode || '');
+    const prompts = {
+      reservada: `¿Volver la prenda ${code} a "Falta Pagar"?`,
+      para_despachar: `¿Volver la prenda ${code} a "Para Despachar"?`
+    };
+    if (!confirm(prompts[targetStatus] || `¿Cambiar estado de ${code}?`)) return;
+
+    const key = `revert-${saleId}-${targetStatus}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
+    try {
+      await API.updateSaleStatus(saleId, targetStatus);
+      this.toast(targetStatus === 'reservada'
+        ? `↩️ ${code} volvió a Falta Pagar`
+        : `↩️ ${code} volvió a Para Despachar`
       );
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
     }
   },
 
   async changeSaleStatus(saleId, nextStatus) {
+    const key = `status-${saleId}-${nextStatus}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
     try {
       await API.updateSaleStatus(saleId, nextStatus);
       this.toast(nextStatus === 'para_despachar' ? '✅ ¡Pago registrado! Pasó a Para Despachar' : 'Estado actualizado');
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
     }
   },
 
   async cancelSale(saleId, encodedCode) {
     const code = decodeURIComponent(encodedCode || '');
     if (!confirm(`¿Dar de baja solo la prenda ${code}? Las demás prendas de la clienta siguen activas.`)) return;
+
+    const key = `cancel-${saleId}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
     try {
       await API.updateSaleStatus(saleId, 'baja');
       this.toast(`Prenda ${code} dada de baja`);
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
     }
   },
 
   async shipPackage(saleIds, encodedBuyer) {
+    const key = `ship-pack-${saleIds.join(',')}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
     const buyerLabel = decodeURIComponent(encodedBuyer || '');
     try {
-      await API.shipSalesBatch(saleIds, buyerLabel);
-      this.toast(`🚚 ¡Paquete de ${buyerLabel} marcado como enviado!`);
+      const res = await API.shipSalesBatch(saleIds, buyerLabel);
+      const count = res.data ? Number(res.data.count || 0) : saleIds.length;
+      if (count === 0) {
+        this.toast('Esas prendas ya habían sido actualizadas', 'error');
+      } else {
+        this.toast(`🚚 ¡Paquete de ${buyerLabel} marcado como enviado!`);
+      }
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
     }
   },
 
@@ -1100,7 +1369,7 @@ const App = {
     }
 
     listEl.innerHTML = filtered.map(c => {
-      const cleanPhone = String(c.phone || '').replace(/[^0-9]/g, '');
+      const waUrl = this.buildWhatsAppUrl(c.phone);
       const shipPill = c.shipping_method
         ? `<span class="ship-method-pill">${this.escapeHtml(c.shipping_method)}</span>`
         : `<span class="ship-method-pill is-missing">Envío a definir</span>`;
@@ -1112,6 +1381,10 @@ const App = {
       const customerSales = this.sales.filter(s =>
         Number(s.customer_id) === Number(c.id) && this.getSaleWorkflowStatus(s) !== 'baja'
       );
+      const hasAnySaleHistory = this.sales.some(s => Number(s.customer_id) === Number(c.id));
+      const canDelete = this.currentUser && this.currentUser.role === 'admin' && Number(c.sales_count || 0) === 0 && !hasAnySaleHistory;
+      const canMerge = this.customers.length > 1;
+      const encodedName = this.encodeArg(c.name || '');
 
       const garmentsHtml = customerSales.length > 0 ? `
         <details class="clienta-garments-details">
@@ -1153,7 +1426,7 @@ const App = {
           </div>
 
           <div class="clienta-details">
-            <div>${cleanPhone ? `<a href="https://wa.me/${cleanPhone}" target="_blank" rel="noopener">💬 ${this.escapeHtml(c.phone)}</a>` : '📞 Sin WhatsApp cargado'}</div>
+            <div>${waUrl ? `<a href="${this.escapeHtml(waUrl)}" target="_blank" rel="noopener">💬 ${this.escapeHtml(c.phone)}</a>` : (c.phone ? `📞 ${this.escapeHtml(c.phone)}` : '📞 Sin WhatsApp cargado')}</div>
             <div>📍 ${c.address || c.city ? this.escapeHtml([c.address, c.city].filter(Boolean).join(' — ')) : 'Sin dirección cargada'}</div>
             ${c.notes ? `<div style="color:var(--text-muted);">📝 ${this.escapeHtml(c.notes)}</div>` : ''}
           </div>
@@ -1174,6 +1447,8 @@ const App = {
               ✏️ Editar datos
             </button>
             ${quickBuyer ? `<button type="button" class="btn-another-item" onclick="App.startAddingForBuyer('${this.encodeArg(quickBuyer)}')">+ Anotar prenda</button>` : ''}
+            ${canMerge ? `<button type="button" class="btn-garment-icon" style="flex:0 0 36px; width:36px; height:36px; font-size:0.9rem;" title="Unificar con otra clienta" onclick="App.openMergeCustomerModal(${c.id})">🔀</button>` : ''}
+            ${canDelete ? `<button type="button" class="btn-garment-icon btn-del" style="flex:0 0 36px; width:36px; height:36px; font-size:0.9rem;" title="Borrar ficha vacía" onclick="App.deleteCustomer(${c.id}, '${encodedName}')">🗑️</button>` : ''}
           </div>
         </div>
       `;
@@ -1204,6 +1479,7 @@ const App = {
 
   async saveCustomer(e) {
     e.preventDefault();
+    const btn = document.getElementById('btn-customer-submit');
     const id = document.getElementById('customer-id').value;
     const payload = {
       name: document.getElementById('customer-name').value.trim(),
@@ -1215,6 +1491,7 @@ const App = {
       notes: document.getElementById('customer-notes').value.trim()
     };
 
+    if (btn) btn.disabled = true;
     try {
       if (id) {
         await API.updateCustomer(id, payload);
@@ -1227,6 +1504,70 @@ const App = {
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  openMergeCustomerModal(sourceId) {
+    const source = this.customers.find(c => Number(c.id) === Number(sourceId));
+    if (!source) return;
+    const others = this.customers.filter(c => Number(c.id) !== Number(sourceId));
+    if (others.length === 0) {
+      this.toast('Necesitás al menos otra clienta para unificar', 'error');
+      return;
+    }
+
+    document.getElementById('merge-source-id').value = String(source.id);
+    document.getElementById('merge-source-label').textContent = `${source.name}${source.tiktok ? ` (${source.tiktok})` : ''}`;
+
+    const selectEl = document.getElementById('merge-target-id');
+    selectEl.innerHTML = `<option value="">Elegí la clienta principal...</option>` + others.map(c => {
+      const label = `${c.name}${c.tiktok ? ` (${c.tiktok})` : ''}`;
+      return `<option value="${c.id}">${this.escapeHtml(label)}</option>`;
+    }).join('');
+    this.openModal('modal-merge-customer');
+  },
+
+  async saveMergeCustomer(e) {
+    e.preventDefault();
+    const btn = document.getElementById('btn-merge-submit');
+    const sourceId = parseInt(document.getElementById('merge-source-id').value, 10);
+    const targetId = parseInt(document.getElementById('merge-target-id').value, 10);
+    if (!sourceId || !targetId || sourceId === targetId) {
+      this.toast('Elegí la clienta principal', 'error');
+      return;
+    }
+
+    if (btn) btn.disabled = true;
+    try {
+      const res = await API.mergeCustomers(sourceId, targetId);
+      const moved = res.data ? Number(res.data.movedSalesCount || 0) : 0;
+      this.closeAllModals();
+      this.toast(`🔀 ¡Clientas unificadas! (${moved} prenda${moved === 1 ? '' : 's'} movida${moved === 1 ? '' : 's'})`);
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  },
+
+  async deleteCustomer(id, encodedName) {
+    const name = decodeURIComponent(encodedName || '');
+    if (!confirm(`¿Borrar la ficha vacía de "${name}"?`)) return;
+    const key = `del-cust-${id}`;
+    if (this.pendingActionKeys.has(key)) return;
+    this.pendingActionKeys.add(key);
+
+    try {
+      await API.deleteCustomer(id);
+      this.toast(`Clienta "${name}" borrada`);
+      await this.refreshBusinessData();
+    } catch (err) {
+      this.toast(err.message, 'error');
+    } finally {
+      this.pendingActionKeys.delete(key);
     }
   },
 
@@ -1340,11 +1681,25 @@ const App = {
     }
   },
 
+  onActivitySearchInput() {
+    if (this.activitySearchTimer) clearTimeout(this.activitySearchTimer);
+    this.activitySearchTimer = setTimeout(() => {
+      this.loadActivityLogs();
+    }, 300);
+  },
+
   async loadActivityLogs() {
     const listEl = document.getElementById('ctrl-activity-list');
     const chipsEl = document.getElementById('ctrl-team-chips');
     const actionSelect = document.getElementById('act-filter-action');
     const searchInput = document.getElementById('act-filter-search');
+
+    if (this.activityAbortController) {
+      try { this.activityAbortController.abort(); } catch (_) {}
+    }
+    const controller = new AbortController();
+    this.activityAbortController = controller;
+    const reqSeq = ++this.activityReqSeq;
 
     try {
       const res = await API.getActivity({
@@ -1352,7 +1707,9 @@ const App = {
         action: actionSelect ? actionSelect.value : '',
         search: searchInput ? searchInput.value.trim() : '',
         limit: 120
-      });
+      }, controller.signal);
+
+      if (reqSeq !== this.activityReqSeq) return;
       const { logs, users } = res.data;
       this.allUsersCache = users || [];
 
@@ -1392,6 +1749,8 @@ const App = {
         `;
       }).join('');
     } catch (err) {
+      if (err && err.name === 'AbortError') return;
+      if (reqSeq !== this.activityReqSeq) return;
       this.toast('Error al cargar actividad: ' + err.message, 'error');
     }
   },
@@ -1400,7 +1759,7 @@ const App = {
     document.getElementById('bale-modal-title').textContent = '📦 Anotar Fardo';
     document.getElementById('form-bale').reset();
     document.getElementById('bale-id').value = '';
-    document.getElementById('bale-date').value = new Date().toISOString().slice(0, 10);
+    document.getElementById('bale-date').value = this.getArgentinaDateKey(new Date());
     this.openModal('modal-bale');
   },
 
@@ -1417,11 +1776,13 @@ const App = {
 
   async saveBale(e) {
     e.preventDefault();
+    const btn = document.getElementById('btn-bale-submit');
     const id = document.getElementById('bale-id').value;
     const name = document.getElementById('bale-name').value.trim();
     const cost = parseFloat(document.getElementById('bale-purchase-cost').value) || 0;
-    const arrivalDate = document.getElementById('bale-date').value || new Date().toISOString().slice(0, 10);
+    const arrivalDate = document.getElementById('bale-date').value || this.getArgentinaDateKey(new Date());
 
+    if (btn) btn.disabled = true;
     try {
       if (id) {
         await API.updateBale(id, {
@@ -1447,6 +1808,8 @@ const App = {
       await this.refreshBusinessData();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 
@@ -1510,7 +1873,9 @@ const App = {
     document.getElementById('form-user').reset();
     document.getElementById('user-id').value = '';
     document.getElementById('user-username').disabled = false;
-    document.getElementById('user-role').value = 'vendedora';
+    const roleEl = document.getElementById('user-role');
+    roleEl.value = 'vendedora';
+    roleEl.disabled = false;
     document.getElementById('user-password').required = true;
     document.getElementById('user-password-hint').textContent = '(mín. 4 caracteres)';
     document.getElementById('user-active-group').style.display = 'none';
@@ -1521,24 +1886,28 @@ const App = {
   openEditUserModal(id) {
     const u = this.allUsersCache.find(x => x.id === id);
     if (!u) return;
+    const isSelf = this.currentUser && Number(u.id) === Number(this.currentUser.id);
     document.getElementById('user-modal-title').textContent = '✏️ Editar Integrante';
     document.getElementById('user-id').value = u.id;
     document.getElementById('user-display-name').value = u.display_name || '';
     const unInput = document.getElementById('user-username');
     unInput.value = u.username || '';
     unInput.disabled = true;
-    document.getElementById('user-role').value = u.role === 'admin' ? 'admin' : 'vendedora';
+    const roleEl = document.getElementById('user-role');
+    roleEl.value = u.role === 'admin' ? 'admin' : 'vendedora';
+    roleEl.disabled = Boolean(isSelf);
     const pwInput = document.getElementById('user-password');
     pwInput.value = '';
     pwInput.required = false;
     document.getElementById('user-password-hint').textContent = '(vacío = no cambiar)';
-    document.getElementById('user-active-group').style.display = 'block';
+    document.getElementById('user-active-group').style.display = isSelf ? 'none' : 'block';
     document.getElementById('user-active').checked = Boolean(u.active);
     this.openModal('modal-user');
   },
 
   async saveUser(e) {
     e.preventDefault();
+    const btn = document.getElementById('btn-user-submit');
     const id = document.getElementById('user-id').value;
     const displayName = document.getElementById('user-display-name').value.trim();
     const username = document.getElementById('user-username').value.trim().toLowerCase();
@@ -1546,12 +1915,14 @@ const App = {
     const password = document.getElementById('user-password').value;
     const active = document.getElementById('user-active').checked;
 
+    if (btn) btn.disabled = true;
     try {
       if (id) {
-        const payload = { display_name: displayName, role, active };
+        const isSelf = this.currentUser && Number(id) === Number(this.currentUser.id);
+        const payload = { display_name: displayName, role, active: isSelf ? true : active };
         if (password.trim() !== '') payload.password = password;
         const res = await API.updateUser(id, payload);
-        if (this.currentUser && Number(id) === this.currentUser.id) {
+        if (isSelf) {
           this.currentUser = res.data;
           const userNameEl = document.getElementById('header-user-name');
           if (userNameEl) {
@@ -1568,6 +1939,8 @@ const App = {
       await this.renderControl();
     } catch (err) {
       this.toast(err.message, 'error');
+    } finally {
+      if (btn) btn.disabled = false;
     }
   },
 

@@ -107,6 +107,7 @@
 
       <div class="header-actions">
         <div id="header-user-menu" class="header-user-menu" style="display:none;">
+          <button type="button" id="btn-sync-data" class="btn btn-sm btn-ghost btn-sync-header" onclick="App.manualSync()" title="Actualizar datos del equipo" aria-label="Actualizar datos del equipo">🔄</button>
           <span class="user-pill" id="header-user-name" title="Usuario conectado"></span>
           <button type="button" class="btn btn-sm btn-ghost btn-logout" onclick="App.logout()" title="Cerrar sesión">
             🔒 <span class="btn-text-full">Salir</span>
@@ -141,7 +142,7 @@
 
             <div class="form-group">
               <label class="form-label" for="live-price">Precio ($) *</label>
-              <input type="number" id="live-price" class="form-control form-control-lg price-highlight-input" required min="0" step="0.5" placeholder="Ej: 18000" inputmode="decimal">
+              <input type="number" id="live-price" class="form-control form-control-lg price-highlight-input" required min="0" step="0.01" placeholder="Ej: 18000" inputmode="decimal">
               <small class="field-guide">¿A cuánto la vendiste?</small>
             </div>
           </div>
@@ -212,7 +213,7 @@
         </div>
       </div>
 
-      <!-- 3 pestañas de estado con contadores -->
+      <!-- 4 pestañas de estado con contadores -->
       <div class="ops-filter-tabs" role="tablist" aria-label="Estados de cobro y envío">
         <button type="button" class="ops-filter-btn active" data-ops-tab="reservada" onclick="App.selectOpsTab('reservada')">
           ⏳ Falta Pagar <span id="ops-count-reservada">0</span>
@@ -222,6 +223,9 @@
         </button>
         <button type="button" class="ops-filter-btn" data-ops-tab="entregada" onclick="App.selectOpsTab('entregada')">
           ✅ Entregados <span id="ops-count-entregada">0</span>
+        </button>
+        <button type="button" class="ops-filter-btn" data-ops-tab="baja" onclick="App.selectOpsTab('baja')">
+          🗑️ Bajas <span id="ops-count-baja">0</span>
         </button>
       </div>
 
@@ -320,7 +324,7 @@
           <div class="table-toolbar activity-toolbar">
             <div class="search-input-wrapper">
               <span class="search-icon">🔍</span>
-              <input type="text" id="act-filter-search" placeholder="Buscar por código, clienta o acción..." oninput="App.loadActivityLogs()">
+              <input type="text" id="act-filter-search" placeholder="Buscar por código, clienta o acción..." oninput="App.onActivitySearchInput()">
             </div>
             <select id="act-filter-action" class="select-filter" onchange="App.loadActivityLogs()">
               <option value="">Todas las acciones</option>
@@ -380,7 +384,7 @@
               </div>
               <div class="form-group">
                 <label class="form-label" for="edit-sale-price">Precio ($) *</label>
-                <input type="number" id="edit-sale-price" class="form-control form-control-lg" required min="0" step="0.5">
+                <input type="number" id="edit-sale-price" class="form-control form-control-lg" required min="0" step="0.01">
               </div>
             </div>
             <div class="form-group">
@@ -401,7 +405,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-primary-pink">Guardar cambios</button>
+          <button type="submit" id="btn-edit-sale-submit" class="btn btn-primary-pink">Guardar cambios</button>
         </div>
       </form>
     </div>
@@ -459,7 +463,38 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-gold">Guardar datos</button>
+          <button type="submit" id="btn-customer-submit" class="btn btn-gold">Guardar datos</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MODAL: UNIFICAR CLIENTAS DUPLICADAS -->
+  <div id="modal-merge-customer" class="modal-overlay">
+    <div class="modal-card modal-compact">
+      <div class="modal-header">
+        <h3>🔀 Unificar Clienta Duplicada</h3>
+        <button type="button" class="btn-close-modal" aria-label="Cerrar">&times;</button>
+      </div>
+      <form id="form-merge-customer" onsubmit="App.saveMergeCustomer(event)">
+        <input type="hidden" id="merge-source-id">
+        <div class="modal-body">
+          <div class="simple-form-stack">
+            <div class="ops-summary-banner" style="margin-bottom:0;">
+              Ficha duplicada que se va a unir: <strong id="merge-source-label"></strong>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="merge-target-id">¿Con qué clienta querés unificarla? *</label>
+              <select id="merge-target-id" class="form-control form-control-lg" required></select>
+            </div>
+            <p class="field-guide" style="margin:0;">
+              Todas las prendas de la ficha duplicada pasarán a la clienta elegida, se completarán los datos que falten y se eliminará la ficha repetida.
+            </p>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
+          <button type="submit" id="btn-merge-submit" class="btn btn-primary-pink">🔀 Unificar clientas</button>
         </div>
       </form>
     </div>
@@ -482,7 +517,7 @@
             </div>
             <div class="form-group">
               <label class="form-label" for="bale-purchase-cost">Costo total ($) *</label>
-              <input type="number" id="bale-purchase-cost" class="form-control form-control-lg" required min="0" step="0.5" placeholder="Ej: 150000">
+              <input type="number" id="bale-purchase-cost" class="form-control form-control-lg" required min="0" step="0.01" placeholder="Ej: 150000">
               <small class="field-guide">Lo que pagaste por todo el fardo (podés incluir envío).</small>
             </div>
             <div class="form-group">
@@ -493,7 +528,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-gold">Guardar Fardo</button>
+          <button type="submit" id="btn-bale-submit" class="btn btn-gold">Guardar Fardo</button>
         </div>
       </form>
     </div>
@@ -544,7 +579,7 @@
         </div>
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost btn-cancel-modal">Cancelar</button>
-          <button type="submit" class="btn btn-primary-pink">Guardar</button>
+          <button type="submit" id="btn-user-submit" class="btn btn-primary-pink">Guardar</button>
         </div>
       </form>
     </div>

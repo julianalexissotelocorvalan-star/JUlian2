@@ -100,16 +100,28 @@ function parseRequestBody(req) {
       }
     }
 
-    let body = '';
+    const MAX_BODY_BYTES = 5 * 1024 * 1024; // Límite de 5MB
+    let settled = false;
+    let totalBytes = 0;
+    const chunks = [];
+
     req.on('data', chunk => {
-      body += chunk.toString();
-      if (body.length > 5 * 1024 * 1024) { // Límite de 5MB
-        const sizeErr = new Error('Request payload too large');
+      if (settled) return;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
+      if (totalBytes > MAX_BODY_BYTES) {
+        settled = true;
+        const sizeErr = new Error('La petición supera el tamaño máximo permitido.');
         sizeErr.statusCode = 413;
-        reject(sizeErr);
+        try { req.destroy(); } catch (_) {}
+        return reject(sizeErr);
       }
+      chunks.push(buf);
     });
     req.on('end', () => {
+      if (settled) return;
+      settled = true;
+      const body = Buffer.concat(chunks).toString('utf-8');
       if (!body.trim()) return resolve({});
       try {
         resolve(JSON.parse(body));
@@ -119,8 +131,82 @@ function parseRequestBody(req) {
         reject(parseErr);
       }
     });
-    req.on('error', reject);
+    req.on('error', err => {
+      if (settled) return;
+      settled = true;
+      reject(err);
+    });
   });
+}
+
+// Protección básica contra fuerza bruta en login (en memoria por IP + usuario)
+const LOGIN_WINDOW_MS = 10 * 60 * 1000;
+const LOGIN_MAX_FAILURES = 8;
+const loginAttempts = new Map();
+
+function getClientIp(req) {
+  const fwd = String((req && req.headers && req.headers['x-forwarded-for']) || '')
+    .split(',')[0]
+    .trim();
+  return fwd || (req && req.socket && req.socket.remoteAddress) || 'unknown';
+}
+
+function getLoginAttemptKey(req, username) {
+  return `${getClientIp(req)}::${String(username || '').trim().toLowerCase()}`;
+}
+
+function cleanupLoginAttempts(now = Date.now()) {
+  if (loginAttempts.size <= 500) return;
+  for (const [k, entry] of loginAttempts.entries()) {
+    if (now - entry.firstAt > LOGIN_WINDOW_MS) {
+      loginAttempts.delete(k);
+    }
+  }
+}
+
+function isLoginRateLimited(key, now = Date.now()) {
+  const entry = loginAttempts.get(key);
+  if (!entry) return false;
+  if (now - entry.firstAt > LOGIN_WINDOW_MS) {
+    loginAttempts.delete(key);
+    return false;
+  }
+  return entry.count >= LOGIN_MAX_FAILURES;
+}
+
+function recordLoginFailure(key, now = Date.now()) {
+  cleanupLoginAttempts(now);
+  const entry = loginAttempts.get(key);
+  if (!entry || now - entry.firstAt > LOGIN_WINDOW_MS) {
+    loginAttempts.set(key, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
+function clearLoginFailures(key) {
+  loginAttempts.delete(key);
+}
+
+// Helper RBAC: exigir rol administradora
+function requireAdmin(currentUser, res) {
+  if (!currentUser || currentUser.role !== 'admin') {
+    sendJSON(res, 403, {
+      success: false,
+      error: 'Solo una administradora puede realizar esta acción.'
+    });
+    return false;
+  }
+  return true;
+}
+
+function validateNonNegativeFinite(value, label) {
+  if (value === undefined || value === null || value === '') return null;
+  const num = Number(value);
+  if (!Number.isFinite(num) || num < 0) {
+    return `${label} debe ser un número válido mayor o igual a 0.`;
+  }
+  return null;
 }
 
 // Resolver usuaria autenticada desde cookie de sesión
@@ -320,20 +406,35 @@ async function handleRequest(req, res) {
           return sendJSON(res, 400, { success: false, error: 'Ingresá tu usuario y contraseña.' });
         }
 
+        const attemptKey = getLoginAttemptKey(req, username);
+        if (isLoginRateLimited(attemptKey)) {
+          return sendJSON(res, 429, {
+            success: false,
+            error: 'Demasiados intentos fallidos. Esperá unos minutos y volvé a probar.'
+          });
+        }
+
         const userRow = await db.getUserByUsername(username);
         if (!userRow) {
+          recordLoginFailure(attemptKey);
+          await new Promise(r => setTimeout(r, 300));
           return sendJSON(res, 401, { success: false, error: 'Usuario o contraseña incorrectos.' });
         }
         if (!userRow.active) {
+          recordLoginFailure(attemptKey);
+          await new Promise(r => setTimeout(r, 300));
           return sendJSON(res, 403, {
             success: false,
             error: 'Tu usuario está desactivado. Pedile acceso a una administradora.'
           });
         }
         if (!auth.verifyPassword(password, userRow.password_hash)) {
+          recordLoginFailure(attemptKey);
+          await new Promise(r => setTimeout(r, 300));
           return sendJSON(res, 401, { success: false, error: 'Usuario o contraseña incorrectos.' });
         }
 
+        clearLoginFailures(attemptKey);
         await db.updateUserLastLogin(userRow.id);
         const safeUser = await db.getUserById(userRow.id);
         await recordActivity(safeUser, 'login', 'sesion', safeUser.id, 'Inició sesión');
@@ -373,9 +474,10 @@ async function handleRequest(req, res) {
       }
 
       // ------------------------------------------------------------------------
-      // 1. MÉTRICAS FINANCIERAS Y DASHBOARD
+      // 1. MÉTRICAS FINANCIERAS Y DASHBOARD (SOLO ADMINISTRADORAS)
       // ------------------------------------------------------------------------
       if (pathname === '/api/metrics' && method === 'GET') {
+        if (!requireAdmin(currentUser, res)) return;
         const metrics = await db.getDashboardMetrics();
         return sendJSON(res, 200, { success: true, data: metrics });
       }
@@ -396,8 +498,20 @@ async function handleRequest(req, res) {
       }
 
       if (pathname === '/api/bales' && method === 'POST') {
+        if (!requireAdmin(currentUser, res)) return;
         const body = await parseRequestBody(req);
-        const newBale = await db.createBale(body);
+        const cleanName = String(body.name || '').trim();
+        if (!cleanName) {
+          return sendJSON(res, 400, { success: false, error: 'Ingresá un nombre para el fardo.' });
+        }
+        const costErr = validateNonNegativeFinite(body.purchase_cost, 'El costo del fardo')
+          || validateNonNegativeFinite(body.shipping_cost, 'El envío')
+          || validateNonNegativeFinite(body.customs_cost, 'Aduana')
+          || validateNonNegativeFinite(body.other_expenses, 'Otros gastos');
+        if (costErr) {
+          return sendJSON(res, 400, { success: false, error: costErr });
+        }
+        const newBale = await db.createBale({ ...body, name: cleanName });
         await recordActivity(
           currentUser,
           'crear',
@@ -410,9 +524,21 @@ async function handleRequest(req, res) {
       }
 
       if (baleMatch && method === 'PUT') {
+        if (!requireAdmin(currentUser, res)) return;
         const baleId = parseInt(baleMatch[1], 10);
         const body = await parseRequestBody(req);
-        const updated = await db.updateBale(baleId, body);
+        if (body.name !== undefined && !String(body.name || '').trim()) {
+          return sendJSON(res, 400, { success: false, error: 'El nombre del fardo no puede estar vacío.' });
+        }
+        const costErr = validateNonNegativeFinite(body.purchase_cost, 'El costo del fardo')
+          || validateNonNegativeFinite(body.shipping_cost, 'El envío')
+          || validateNonNegativeFinite(body.customs_cost, 'Aduana')
+          || validateNonNegativeFinite(body.other_expenses, 'Otros gastos');
+        if (costErr) {
+          return sendJSON(res, 400, { success: false, error: costErr });
+        }
+        const payload = body.name !== undefined ? { ...body, name: String(body.name).trim() } : body;
+        const updated = await db.updateBale(baleId, payload);
         if (!updated) return sendJSON(res, 404, { success: false, error: 'Fardo no encontrado' });
         await recordActivity(
           currentUser,
@@ -426,6 +552,7 @@ async function handleRequest(req, res) {
       }
 
       if (baleMatch && method === 'DELETE') {
+        if (!requireAdmin(currentUser, res)) return;
         const baleId = parseInt(baleMatch[1], 10);
         const existing = await db.getBaleById(baleId);
         await db.deleteBale(baleId);
@@ -444,10 +571,18 @@ async function handleRequest(req, res) {
       // Desempacar fardo (crear prendas en lote)
       const unpackMatch = pathname.match(/^\/api\/bales\/(\d+)\/unpack$/);
       if (unpackMatch && method === 'POST') {
+        if (!requireAdmin(currentUser, res)) return;
         const baleId = parseInt(unpackMatch[1], 10);
         const existing = await db.getBaleById(baleId);
         const body = await parseRequestBody(req);
-        const count = parseInt(body.count || 20, 10);
+        const count = parseInt(body.count ?? 20, 10);
+        if (!Number.isInteger(count) || count < 1 || count > 500) {
+          return sendJSON(res, 400, { success: false, error: 'La cantidad de prendas debe estar entre 1 y 500.' });
+        }
+        const priceErr = validateNonNegativeFinite(body.default_price, 'El precio por defecto');
+        if (priceErr) {
+          return sendJSON(res, 400, { success: false, error: priceErr });
+        }
         const result = await db.unpackBaleGarments(
           baleId,
           count,
@@ -538,6 +673,9 @@ async function handleRequest(req, res) {
 
       if (pathname === '/api/customers' && method === 'POST') {
         const body = await parseRequestBody(req);
+        if (!String(body.name || '').trim()) {
+          return sendJSON(res, 400, { success: false, error: 'Ingresá el nombre de la clienta.' });
+        }
         const newCustomer = await db.createCustomer(body, currentUser);
         await recordActivity(
           currentUser,
@@ -549,10 +687,27 @@ async function handleRequest(req, res) {
         return sendJSON(res, 201, { success: true, data: newCustomer });
       }
 
+      if (pathname === '/api/customers/merge' && method === 'POST') {
+        const body = await parseRequestBody(req);
+        const result = await db.mergeCustomers(body.source_id, body.target_id, currentUser);
+        await recordActivity(
+          currentUser,
+          'editar',
+          'clienta',
+          result.target ? result.target.id : null,
+          `Unificó la ficha "${result.mergedSourceName}" dentro de "${result.target.name}" (${result.movedSalesCount} prenda${result.movedSalesCount === 1 ? '' : 's'} movida${result.movedSalesCount === 1 ? '' : 's'})`,
+          { source_id: Number(body.source_id), target_id: Number(body.target_id), moved_sales: result.movedSalesCount }
+        );
+        return sendJSON(res, 200, { success: true, data: result });
+      }
+
       const customerMatch = pathname.match(/^\/api\/customers\/(\d+)$/);
       if (customerMatch && method === 'PUT') {
         const customerId = parseInt(customerMatch[1], 10);
         const body = await parseRequestBody(req);
+        if (body.name !== undefined && !String(body.name || '').trim()) {
+          return sendJSON(res, 400, { success: false, error: 'El nombre de la clienta no puede estar vacío.' });
+        }
         const updated = await db.updateCustomer(customerId, body, currentUser);
         if (!updated) return sendJSON(res, 404, { success: false, error: 'Clienta no encontrada' });
         await recordActivity(
@@ -566,17 +721,24 @@ async function handleRequest(req, res) {
       }
 
       if (customerMatch && method === 'DELETE') {
+        if (!requireAdmin(currentUser, res)) return;
         const customerId = parseInt(customerMatch[1], 10);
         const existing = await db.getCustomerById(customerId);
+        if (!existing) return sendJSON(res, 404, { success: false, error: 'Clienta no encontrada' });
+        const salesCount = await db.countCustomerSales(customerId);
+        if (salesCount > 0) {
+          return sendJSON(res, 400, {
+            success: false,
+            error: "Esta clienta tiene ventas registradas. Si está duplicada, usá 'Unificar' para no perder sus prendas."
+          });
+        }
         await db.deleteCustomer(customerId);
         await recordActivity(
           currentUser,
           'eliminar',
           'clienta',
           customerId,
-          existing
-            ? `Borró a la clienta "${existing.name}"`
-            : `Borró a la clienta #${customerId}`
+          `Borró a la clienta "${existing.name}"`
         );
         return sendJSON(res, 200, { success: true, message: 'Cliente eliminado correctamente' });
       }
@@ -617,33 +779,52 @@ async function handleRequest(req, res) {
         const body = await parseRequestBody(req);
         const paidRows = await db.paySalesBatch(body.sale_ids, currentUser);
         const totalAmount = paidRows.reduce((sum, r) => sum + Number(r.total_amount || 0), 0);
-        const codes = paidRows.map(r => r.item_code || `#${r.id}`).join(', ');
-        const buyerLabel = String(body.customer_label || '').trim();
-        await recordActivity(
-          currentUser,
-          'cobrar',
-          'venta',
-          paidRows[0] ? paidRows[0].id : null,
-          `Cobró ${paidRows.length} prenda${paidRows.length === 1 ? '' : 's'}${buyerLabel ? ` de ${buyerLabel}` : ''} (${formatMoneyText(totalAmount)}${codes ? `: ${codes}` : ''})`,
-          { sale_ids: paidRows.map(r => r.id), total_amount: totalAmount }
-        );
-        return sendJSON(res, 200, { success: true, data: { count: paidRows.length, total_amount: totalAmount, sales: paidRows } });
+        if (paidRows.length > 0) {
+          const codes = paidRows.map(r => r.item_code || `#${r.id}`).join(', ');
+          const buyerLabel = String(body.customer_label || '').trim();
+          await recordActivity(
+            currentUser,
+            'cobrar',
+            'venta',
+            paidRows[0].id,
+            `Cobró ${paidRows.length} prenda${paidRows.length === 1 ? '' : 's'}${buyerLabel ? ` de ${buyerLabel}` : ''} (${formatMoneyText(totalAmount)}${codes ? `: ${codes}` : ''})`,
+            { sale_ids: paidRows.map(r => r.id), total_amount: totalAmount }
+          );
+        }
+        return sendJSON(res, 200, {
+          success: true,
+          data: {
+            count: paidRows.length,
+            alreadyProcessed: paidRows.length === 0,
+            total_amount: totalAmount,
+            sales: paidRows
+          }
+        });
       }
 
       if (pathname === '/api/sales/ship-batch' && method === 'POST') {
         const body = await parseRequestBody(req);
         const shippedRows = await db.shipSalesBatch(body.sale_ids, currentUser);
-        const codes = shippedRows.map(r => r.item_code || `#${r.id}`).join(', ');
-        const buyerLabel = String(body.customer_label || '').trim();
-        await recordActivity(
-          currentUser,
-          'despachar',
-          'venta',
-          shippedRows[0] ? shippedRows[0].id : null,
-          `Despachó paquete${buyerLabel ? ` de ${buyerLabel}` : ''} (${shippedRows.length} prenda${shippedRows.length === 1 ? '' : 's'}${codes ? `: ${codes}` : ''})`,
-          { sale_ids: shippedRows.map(r => r.id) }
-        );
-        return sendJSON(res, 200, { success: true, data: { count: shippedRows.length, sales: shippedRows } });
+        if (shippedRows.length > 0) {
+          const codes = shippedRows.map(r => r.item_code || `#${r.id}`).join(', ');
+          const buyerLabel = String(body.customer_label || '').trim();
+          await recordActivity(
+            currentUser,
+            'despachar',
+            'venta',
+            shippedRows[0].id,
+            `Despachó paquete${buyerLabel ? ` de ${buyerLabel}` : ''} (${shippedRows.length} prenda${shippedRows.length === 1 ? '' : 's'}${codes ? `: ${codes}` : ''})`,
+            { sale_ids: shippedRows.map(r => r.id) }
+          );
+        }
+        return sendJSON(res, 200, {
+          success: true,
+          data: {
+            count: shippedRows.length,
+            alreadyProcessed: shippedRows.length === 0,
+            sales: shippedRows
+          }
+        });
       }
 
       if (saleMatch && method === 'PUT') {
@@ -707,8 +888,12 @@ async function handleRequest(req, res) {
       }
 
       // ------------------------------------------------------------------------
-      // 6. GASTOS GENERALES (Expenses)
+      // 6. GASTOS GENERALES (Expenses - SOLO ADMINISTRADORAS)
       // ------------------------------------------------------------------------
+      if (pathname === '/api/expenses' || pathname.startsWith('/api/expenses/')) {
+        if (!requireAdmin(currentUser, res)) return;
+      }
+
       if (pathname === '/api/expenses' && method === 'GET') {
         const expenses = await db.getAllExpenses();
         return sendJSON(res, 200, { success: true, data: expenses });
@@ -716,6 +901,10 @@ async function handleRequest(req, res) {
 
       if (pathname === '/api/expenses' && method === 'POST') {
         const body = await parseRequestBody(req);
+        const amountErr = validateNonNegativeFinite(body.amount, 'El monto');
+        if (amountErr) {
+          return sendJSON(res, 400, { success: false, error: amountErr });
+        }
         const newExpense = await db.createExpense(body);
         await recordActivity(
           currentUser,
@@ -891,7 +1080,10 @@ async function handleRequest(req, res) {
     } catch (err) {
       console.error('Error en API:', err);
       const statusCode = err && err.statusCode ? err.statusCode : 500;
-      return sendJSON(res, statusCode, { success: false, error: err.message || 'Error interno del servidor' });
+      const clientMessage = statusCode < 500
+        ? (err.message || 'Petición inválida.')
+        : 'Ocurrió un error interno. Intentá nuevamente.';
+      return sendJSON(res, statusCode, { success: false, error: clientMessage });
     }
   }
 

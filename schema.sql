@@ -25,7 +25,7 @@ CREATE TABLE IF NOT EXISTS bales (
     arrival_date TEXT NOT NULL,                      -- Fecha de recepción (YYYY-MM-DD)
     status TEXT NOT NULL DEFAULT 'recibido',         -- 'recibido', 'clasificando', 'abierto_activo', 'agotado'
     notes TEXT,                                      -- Observaciones sobre calidad, estado de las prendas
-    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 -- 2. TABLA DE PRENDAS / INVENTARIO (Garments)
@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS garments (
     status TEXT NOT NULL DEFAULT 'disponible',       -- 'disponible', 'reservado', 'vendido', 'descarte_merma'
     barcode TEXT,                                    -- Código de barras generado para impresión
     notes TEXT,                                      -- Medidas, detalles de bordado, etc.
-    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     FOREIGN KEY (bale_id) REFERENCES bales(id) ON DELETE SET NULL
 );
 
@@ -65,7 +65,7 @@ CREATE TABLE IF NOT EXISTS customers (
     updated_by_id INTEGER,
     updated_by_name TEXT,
     updated_at TEXT,
-    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 -- 4. TABLA DE VENTAS (Sales)
@@ -96,7 +96,7 @@ CREATE TABLE IF NOT EXISTS sales (
     cancelled_by_id INTEGER,
     cancelled_by_name TEXT,
     cancelled_at TEXT,
-    created_at TEXT DEFAULT (datetime('now', 'localtime')),
+    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now')),
     FOREIGN KEY (customer_id) REFERENCES customers(id) ON DELETE SET NULL
 );
 
@@ -122,7 +122,7 @@ CREATE TABLE IF NOT EXISTS expenses (
     amount REAL NOT NULL,
     expense_date TEXT NOT NULL,
     notes TEXT,
-    created_at TEXT DEFAULT (datetime('now', 'localtime'))
+    created_at TEXT DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
 );
 
 -- 7. TABLA DE USUARIOS
